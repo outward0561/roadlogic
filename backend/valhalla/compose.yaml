@@ -1,0 +1,13 @@
+services:
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted:3.9.1
+    ports:
+      - "127.0.0.1:8002:8002"
+    environment:
+      server_threads: "2"
+      build_elevation: "False"
+      build_transit: "False"
+      use_default_speeds_config: "False"
+    volumes:
+      - ./data:/custom_files
+    restart: unless-stopped

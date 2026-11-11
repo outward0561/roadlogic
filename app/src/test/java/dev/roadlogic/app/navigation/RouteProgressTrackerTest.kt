@@ -1,0 +1,48 @@
+package dev.roadlogic.app.navigation
+
+import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.routing.RouteManeuver
+import dev.roadlogic.app.routing.RoutePlan
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RouteProgressTrackerTest {
+    private val route = RoutePlan(
+        id = "synthetic-route",
+        points = listOf(Coordinates(52.4862, -1.8904), Coordinates(52.4865, -1.89), Coordinates(52.487, -1.889)),
+        maneuvers = listOf(
+            RouteManeuver(1, "Start", 0, 50.0, null),
+            RouteManeuver(26, "Roundabout", 1, 100.0, 3),
+            RouteManeuver(4, "Arrive", 2, 0.0, null),
+        ),
+        distanceMetres = 180.0,
+        durationSeconds = 60.0,
+    )
+
+    @Test fun advancesProgressAndManeuver() {
+        val tracker = RouteProgressTracker(route)
+        val start = tracker.update(route.points.first(), nowMillis = 1_000)
+        val middle = tracker.update(route.points[1], nowMillis = 2_000)
+        assertTrue(middle.distanceRemainingMetres < start.distanceRemainingMetres)
+        assertEquals(26, middle.nextManeuver?.type)
+        assertTrue(middle.estimatedArrivalMillis > 2_000)
+        assertTrue(tracker.update(route.points.last()).completed)
+    }
+
+    @Test fun requiresThreeAccurateOffRouteFixes() {
+        val tracker = RouteProgressTracker(route)
+        val far = Coordinates(52.49, -1.90)
+        assertFalse(tracker.update(far, 5f).offRoute)
+        assertFalse(tracker.update(far, 5f).offRoute)
+        assertTrue(tracker.update(far, 5f).offRoute)
+        assertFalse(tracker.update(route.points.first(), 5f).offRoute)
+    }
+
+    @Test fun interpolatesPositionAlongGeometry() {
+        val tracker = RouteProgressTracker(route)
+        assertEquals(route.points.first(), tracker.pointAt(0.0))
+        assertEquals(route.points.last(), tracker.pointAt(tracker.geometryLengthMetres))
+    }
+}

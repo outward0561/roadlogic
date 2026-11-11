@@ -1,6 +1,6 @@
 # Routing
 
-Routing is not yet implemented. Phase 2 will use a replaceable routing interface backed by locally hosted Valhalla. Phase 3 will generate distinct candidates with varied costing and route overlap limits, then score them with:
+Phase 2 now uses a replaceable `RoutingEngine` interface backed by locally hosted Valhalla. It requests route alternatives, parses Valhalla polyline6 geometry and maneuvers, displays the route, and tracks progress. Traffic is not integrated, so returned times are Valhalla baseline estimates. Phase 3 will generate distinct candidates with varied costing and route overlap limits, then score them with:
 
 `RouteCost = PredictedTime + RoadPenalty + ManoeuvrePenalty + ComfortPenalty + ReliabilityPenalty`
 

@@ -17,18 +17,21 @@ data class AppSettings(
     val theme: MapTheme = MapTheme.DARK,
     val units: DistanceUnits = DistanceUnits.IMPERIAL,
     val spokenInstructions: Boolean = false,
+    val routingServerUrl: String = "http://10.0.2.2:8002",
 )
 
 class SettingsRepository(private val context: Context) {
     private val themeKey = stringPreferencesKey("theme")
     private val unitsKey = stringPreferencesKey("units")
     private val spokenKey = booleanPreferencesKey("spoken_instructions")
+    private val routingServerKey = stringPreferencesKey("routing_server_url")
 
     val settings: Flow<AppSettings> = context.settingsStore.data.map { values ->
         AppSettings(
             theme = values[themeKey]?.let { runCatching { MapTheme.valueOf(it) }.getOrNull() } ?: MapTheme.DARK,
             units = values[unitsKey]?.let { runCatching { DistanceUnits.valueOf(it) }.getOrNull() } ?: DistanceUnits.IMPERIAL,
             spokenInstructions = values[spokenKey] ?: false,
+            routingServerUrl = values[routingServerKey] ?: "http://10.0.2.2:8002",
         )
     }
 
@@ -42,5 +45,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSpokenInstructions(enabled: Boolean) {
         context.settingsStore.edit { it[spokenKey] = enabled }
+    }
+
+    suspend fun setRoutingServerUrl(url: String) {
+        context.settingsStore.edit { it[routingServerKey] = url.trim().trimEnd('/') }
     }
 }

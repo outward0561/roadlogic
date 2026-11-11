@@ -24,20 +24,27 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.roadlogic.app.routing.RoutePlan
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
+private const val ROUTE_SOURCE = "roadlogic-route"
 private const val LOCATION_SOURCE = "roadlogic-location"
 private const val DESTINATION_SOURCE = "roadlogic-destination"
 
@@ -47,6 +54,8 @@ fun MapSurface(
     theme: MapTheme,
     location: LocationFix?,
     destination: Coordinates?,
+    route: RoutePlan?,
+    followNavigation: Boolean,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
     val context = LocalContext.current
@@ -97,6 +106,10 @@ fun MapSurface(
     val styleUrl = if (useDarkStyle) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/liberty"
     LaunchedEffect(map, styleUrl) {
         map?.setStyle(styleUrl) { style ->
+            style.addSource(GeoJsonSource(ROUTE_SOURCE))
+            style.addLayer(LineLayer("roadlogic-route-line", ROUTE_SOURCE).withProperties(
+                lineColor(Color.rgb(31, 184, 174)), lineWidth(6f),
+            ))
             style.addSource(GeoJsonSource(LOCATION_SOURCE))
             style.addLayer(CircleLayer("roadlogic-location-dot", LOCATION_SOURCE).withProperties(
                 circleColor(Color.rgb(47, 151, 239)), circleRadius(9f),
@@ -111,7 +124,11 @@ fun MapSurface(
         }
     }
 
-    LaunchedEffect(map, styleGeneration, location, destination) {
+    LaunchedEffect(map, styleGeneration, location, destination, route) {
+        map?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE)?.let { source ->
+            if (route != null) source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(route.points.map { Point.fromLngLat(it.longitude, it.latitude) })))
+            else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
+        }
         map?.style?.getSourceAs<GeoJsonSource>(LOCATION_SOURCE)?.let { source ->
             if (location != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(location.coordinates.longitude, location.coordinates.latitude)))
         }
@@ -119,9 +136,17 @@ fun MapSurface(
             if (destination != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(destination.longitude, destination.latitude)))
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
         }
-        if (!centeredOnLocation && location != null) {
-            map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), 15.0))
+        if (location != null && (!centeredOnLocation || followNavigation)) {
+            val update = CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), if (followNavigation) 16.0 else 15.0)
+            map?.animateCamera(update, if (followNavigation) 240 else 800)
             centeredOnLocation = true
+        }
+    }
+
+    LaunchedEffect(map, route?.id) {
+        if (route != null && !followNavigation) {
+            val bounds = LatLngBounds.Builder().includes(route.points.map { LatLng(it.latitude, it.longitude) }).build()
+            mapView.post { map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 100), 700) }
         }
     }
 

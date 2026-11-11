@@ -62,4 +62,12 @@ class LocationRepository(context: Context) {
         if (listening) manager.removeUpdates(listener)
         listening = false
     }
+
+    companion object {
+        @Volatile private var instance: LocationRepository? = null
+
+        fun getInstance(context: Context): LocationRepository = instance ?: synchronized(this) {
+            instance ?: LocationRepository(context.applicationContext).also { instance = it }
+        }
+    }
 }

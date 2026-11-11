@@ -2,6 +2,8 @@ package dev.roadlogic.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,16 +19,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.core.content.ContextCompat.startForegroundService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.maplibre.android.MapLibre
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<AppViewModel> { AppViewModel.Factory(applicationContext) }
     private var hasLocationPermission by mutableStateOf(false)
+    private var waitingForNotificationPermission = false
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         refreshLocationPermission()
         if (hasLocationPermission) model.startLocation()
+    }
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (waitingForNotificationPermission) startNavigationService()
+        waitingForNotificationPermission = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +50,8 @@ class MainActivity : ComponentActivity() {
                     requestLocationPermission = {
                         permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                     },
+                    startGpsNavigation = ::beginGpsNavigation,
+                    stopGuidance = ::stopGuidance,
                 )
             }
         }
@@ -53,9 +63,37 @@ class MainActivity : ComponentActivity() {
         if (hasLocationPermission) model.startLocation()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == NavigationForegroundService.ACTION_STOP) stopGuidance()
+    }
+
     override fun onStop() {
-        model.stopLocation()
+        model.stopLocationUnlessNavigating()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && model.isGpsNavigationActive) stopGuidance()
+        super.onDestroy()
+    }
+
+    private fun beginGpsNavigation() {
+        if (!model.startGpsNavigation()) return
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            waitingForNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else startNavigationService()
+    }
+
+    private fun startNavigationService() {
+        startForegroundService(this, Intent(this, NavigationForegroundService::class.java))
+    }
+
+    private fun stopGuidance() {
+        model.stopNavigation()
+        stopService(Intent(this, NavigationForegroundService::class.java))
+        if (hasLocationPermission) model.startLocation()
     }
 
     private fun refreshLocationPermission() {
