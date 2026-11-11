@@ -1,0 +1,137 @@
+package dev.roadlogic.app
+
+import android.graphics.Color
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.Point
+
+private const val LOCATION_SOURCE = "roadlogic-location"
+private const val DESTINATION_SOURCE = "roadlogic-destination"
+
+@Composable
+fun MapSurface(
+    modifier: Modifier = Modifier,
+    theme: MapTheme,
+    location: LocationFix?,
+    destination: Coordinates?,
+    onDestinationSelected: (Coordinates) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val mapView = remember { MapView(context).apply { onCreate(null) } }
+    val currentDestinationCallback by rememberUpdatedState(onDestinationSelected)
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleGeneration by remember { mutableIntStateOf(0) }
+    var centeredOnLocation by remember { mutableStateOf(false) }
+
+    DisposableEffect(mapView, lifecycle) {
+        var started = false
+        var resumed = false
+        var destroyed = false
+        fun start() { if (!started) { mapView.onStart(); started = true } }
+        fun resume() { if (!resumed) { start(); mapView.onResume(); resumed = true } }
+        fun pause() { if (resumed) { mapView.onPause(); resumed = false } }
+        fun stop() { if (started) { pause(); mapView.onStop(); started = false } }
+        fun destroy() { if (!destroyed) { stop(); mapView.onDestroy(); destroyed = true } }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> start()
+                Lifecycle.Event.ON_RESUME -> resume()
+                Lifecycle.Event.ON_PAUSE -> pause()
+                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_DESTROY -> destroy()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resume()
+        onDispose { lifecycle.removeObserver(observer); destroy() }
+    }
+
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { readyMap ->
+            readyMap.cameraPosition = CameraPosition.Builder().target(LatLng(52.4862, -1.8904)).zoom(11.0).build()
+            readyMap.addOnMapLongClickListener { point ->
+                currentDestinationCallback(Coordinates(point.latitude, point.longitude))
+                true
+            }
+            map = readyMap
+        }
+    }
+
+    val useDarkStyle = theme == MapTheme.DARK || (theme == MapTheme.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
+    val styleUrl = if (useDarkStyle) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/liberty"
+    LaunchedEffect(map, styleUrl) {
+        map?.setStyle(styleUrl) { style ->
+            style.addSource(GeoJsonSource(LOCATION_SOURCE))
+            style.addLayer(CircleLayer("roadlogic-location-dot", LOCATION_SOURCE).withProperties(
+                circleColor(Color.rgb(47, 151, 239)), circleRadius(9f),
+                circleStrokeColor(Color.WHITE), circleStrokeWidth(3f),
+            ))
+            style.addSource(GeoJsonSource(DESTINATION_SOURCE))
+            style.addLayer(CircleLayer("roadlogic-destination-dot", DESTINATION_SOURCE).withProperties(
+                circleColor(Color.rgb(238, 94, 73)), circleRadius(10f),
+                circleStrokeColor(Color.WHITE), circleStrokeWidth(3f),
+            ))
+            styleGeneration++
+        }
+    }
+
+    LaunchedEffect(map, styleGeneration, location, destination) {
+        map?.style?.getSourceAs<GeoJsonSource>(LOCATION_SOURCE)?.let { source ->
+            if (location != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(location.coordinates.longitude, location.coordinates.latitude)))
+        }
+        map?.style?.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE)?.let { source ->
+            if (destination != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(destination.longitude, destination.latitude)))
+            else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
+        }
+        if (!centeredOnLocation && location != null) {
+            map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), 15.0))
+            centeredOnLocation = true
+        }
+    }
+
+    Box(modifier) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        Surface(
+            Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        ) {
+            Text("Long-press map", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
