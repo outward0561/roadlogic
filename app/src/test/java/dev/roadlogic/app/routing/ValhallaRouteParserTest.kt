@@ -2,7 +2,9 @@ package dev.roadlogic.app.routing
 
 import dev.roadlogic.app.Coordinates
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ValhallaRouteParserTest {
@@ -23,10 +25,14 @@ class ValhallaRouteParserTest {
         val response = """
             {
               "trip": {
-                "summary": {"length": 0.2, "time": 60},
+                "summary": {"length": 0.2, "time": 60, "cost": 75, "has_highway": true, "has_toll": true, "has_ferry": false},
                 "legs": [{"shape": "$encodedShape", "maneuvers": [
                   {"type": 1, "instruction": "Head north.", "begin_shape_index": 0, "length": 0.05},
-                  {"type": 26, "instruction": "Enter the roundabout and take the third exit.", "begin_shape_index": 1, "length": 0.1, "roundabout_exit_count": 3},
+                  {"type": 26, "instruction": "Enter the roundabout and take the third exit.", "begin_shape_index": 1, "length": 0.1, "roundabout_exit_count": 3,
+                   "lanes": [
+                     {"directions": ["left"], "valid": false, "active": false},
+                     {"directions": ["straight", "slight right"], "valid": true, "active": true, "destination": "A42"}
+                   ]},
                   {"type": 4, "instruction": "You have arrived.", "begin_shape_index": 2, "length": 0}
                 ]}]
               },
@@ -34,10 +40,20 @@ class ValhallaRouteParserTest {
                 "legs": [{"shape": "$encodedShape", "maneuvers": []}]}}]
             }
         """.trimIndent()
-        val routes = ValhallaRouteParser.parse(response)
+        val routes = ValhallaRouteParser.parse(response, RouteProfile.BALANCED)
         assertEquals(2, routes.routes.size)
         assertEquals(200.0, routes.routes[0].distanceMetres, 0.001)
         assertEquals(3, routes.routes[0].maneuvers[1].roundaboutExitNumber)
+        val lanes = routes.routes[0].maneuvers[1].laneGuidance!!
+        assertEquals(2, lanes.lanes.size)
+        assertEquals(dev.roadlogic.app.lanes.LaneConfidence.HIGH, lanes.confidence)
+        assertEquals(setOf(1), lanes.recommendedLaneIndices)
+        assertEquals("A42", lanes.lanes[1].destination)
+        assertEquals(RouteProfile.BALANCED, routes.routes[0].profile)
+        assertEquals(75.0, routes.routes[0].routerCost!!, 0.0)
+        assertTrue(routes.routes[0].hasHighway)
+        assertTrue(routes.routes[0].hasToll)
+        assertFalse(routes.routes[0].hasFerry)
         assertEquals(75.0, routes.routes[1].durationSeconds, 0.001)
     }
 
@@ -48,5 +64,6 @@ class ValhallaRouteParserTest {
         assertEquals(2_219.0, routes.routes[0].distanceMetres, 0.001)
         assertEquals(18, routes.routes[0].maneuvers.size)
         assertEquals(2, routes.routes[0].maneuvers.first { it.type == 26 }.roundaboutExitNumber)
+        assertTrue(routes.routes[0].maneuvers.none { it.laneGuidance != null })
     }
 }

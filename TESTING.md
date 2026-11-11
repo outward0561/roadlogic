@@ -1,9 +1,19 @@
 # Testing
 
-Run `./gradlew testDebugUnitTest assembleDebug`. Unit tests cover coordinate validation, Valhalla polyline/JSON parsing, and route progress calculations. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response derived from OSM data and retained as a parser fixture.
+Run unit tests and build the debug APK with:
 
-On 11 November 2026, the final Phase 2 source passed `testDebugUnitTest assembleDebug`: 11 tests passed with zero failures, including a live integration test against the local Valhalla 3.9.1 container. The debug APK exists at `app/build/outputs/apk/debug/app-debug.apk` (83 MB). Device map interaction, GPS behaviour, and screen-off service behaviour remain unverified because this environment has no emulator.
+```sh
+./gradlew testDebugUnitTest assembleDebug
+```
 
-To run the live routing integration test, start the local Valhalla service as documented in `backend/valhalla/README.md`, then run `ROADLOGIC_TEST_VALHALLA_URL=http://127.0.0.1:8002 ./gradlew testDebugUnitTest --tests dev.roadlogic.app.routing.ValhallaLiveTest`.
+The test suite covers coordinate validation, Valhalla polyline/JSON parsing, route progress, route scoring and diversity, reroute saving thresholds, and adaptive lane timing. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response based on OSM data.
 
-Map rendering, permission behaviour, and location accuracy require a device or emulator check; compilation alone does not establish them. Later milestones will add deterministic route traces and UK road fixtures. Simulated results will not be described as road validation.
+To include the live router integration test, start the service documented in [backend/valhalla/README.md](backend/valhalla/README.md), then set its URL:
+
+```sh
+ROADLOGIC_TEST_VALHALLA_URL=http://127.0.0.1:8002 ./gradlew testDebugUnitTest assembleDebug
+```
+
+On 11 November 2026, the full test suite passed: 26 tests, zero failures, zero skips. The live test confirmed the local Valhalla 3.9.1 service returned candidates for the Fastest, Balanced, Main Roads, and `auto_shorter` profiles. `assembleDebug` succeeded and produced `app/build/outputs/apk/debug/app-debug.apk` (about 83 MB).
+
+Map rendering, permission behaviour, GPS accuracy, lane diagram rendering, and screen-off service behaviour still require a device or emulator check. No Android device is attached to this environment. The adaptive tests use deterministic simulated speeds and are not real-world routing, traffic, or safety validation.

@@ -5,7 +5,14 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.roadlogic.app.BuildConfig
 import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.lanes.LaneConfidence
+import dev.roadlogic.app.lanes.LaneDirection
+import dev.roadlogic.app.lanes.LaneRecommendation
+import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,33 +21,114 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
-class ValhallaRoutingEngine(private val baseUrl: String, private val client: OkHttpClient = defaultClient) : RoutingEngine {
+class ValhallaRoutingEngine(
+    private val baseUrl: String,
+    private val client: OkHttpClient = defaultClient,
+) : RoutingEngine {
     init {
         val uri = URI(baseUrl)
         require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "Invalid routing server URL" }
         require(uri.scheme == "https" || (BuildConfig.DEBUG && uri.scheme == "http")) { "Routing server must use HTTPS" }
     }
 
-    override suspend fun calculate(origin: Coordinates, destination: Coordinates, alternatives: Int): RouteBundle = withContext(Dispatchers.IO) {
+    override suspend fun calculate(
+        origin: Coordinates,
+        destination: Coordinates,
+        alternatives: Int,
+        preferences: RoutingPreferences,
+    ): RouteBundle = withContext(Dispatchers.IO) {
+        val profiles = profiles(preferences)
+        val candidates = coroutineScope {
+            profiles.map { profile ->
+                async {
+                    try {
+                        requestRoute(origin, destination, profile, alternatives.coerceIn(0, 1), preferences)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null // A server may not support every alternate costing profile.
+                    }
+                }
+            }.awaitAll().filterNotNull().flatMap { it.routes }
+        }
+        if (candidates.isEmpty()) throw IllegalStateException("Valhalla could not calculate a route with any supported profile")
+        RouteBundle(candidates)
+    }
+
+    private suspend fun requestRoute(
+        origin: Coordinates,
+        destination: Coordinates,
+        profile: RouteProfile,
+        alternatives: Int,
+        preferences: RoutingPreferences,
+    ): RouteBundle {
         val locations = JsonArray().apply {
             add(JsonObject().apply { addProperty("lat", origin.latitude); addProperty("lon", origin.longitude) })
             add(JsonObject().apply { addProperty("lat", destination.latitude); addProperty("lon", destination.longitude) })
         }
+        val profileSpec = profileSpec(profile, preferences)
+        val costingOptions = profileSpec.options.apply {
+            if (preferences.avoidTolls) addProperty("use_tolls", 0.0)
+            if (preferences.avoidFerries) addProperty("use_ferry", 0.0)
+        }
         val body = JsonObject().apply {
             add("locations", locations)
-            addProperty("costing", "auto")
-            addProperty("alternates", alternatives.coerceIn(0, 3))
+            addProperty("costing", profileSpec.costing)
+            addProperty("alternates", alternatives)
+            if (costingOptions.size() > 0) {
+                add("costing_options", JsonObject().apply { add(profileSpec.costing, costingOptions) })
+            }
             add("directions_options", JsonObject().apply {
                 addProperty("units", "kilometers")
                 addProperty("language", "en-GB")
             })
         }.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url("${baseUrl.trimEnd('/')}/route").post(body).build()
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             val payload = response.body?.string() ?: throw IllegalStateException("Routing server returned an empty response")
             if (!response.isSuccessful) throw IllegalStateException("Routing server error ${response.code}")
-            ValhallaRouteParser.parse(payload)
+            ValhallaRouteParser.parse(payload, profile)
         }
+    }
+
+    private data class CostingProfile(val costing: String, val options: JsonObject)
+
+    private fun profileSpec(profile: RouteProfile, preferences: RoutingPreferences): CostingProfile {
+        val options = JsonObject()
+        val costing = when (profile) {
+            RouteProfile.FASTEST -> "auto"
+            RouteProfile.BALANCED -> "auto"
+            RouteProfile.MAIN_ROADS -> "auto"
+            RouteProfile.SHORTEST -> "auto_shorter"
+            RouteProfile.CUSTOM -> "auto"
+        }
+        when (profile) {
+            RouteProfile.FASTEST, RouteProfile.SHORTEST -> Unit
+            RouteProfile.BALANCED -> {
+                if (preferences.discourageLivingStreets) options.addProperty("use_living_streets", 0.0)
+                options.addProperty("use_tracks", 0.0)
+                options.addProperty("use_highways", 0.65)
+            }
+            RouteProfile.MAIN_ROADS -> {
+                options.addProperty("use_living_streets", 0.0)
+                options.addProperty("use_tracks", 0.0)
+                options.addProperty("use_highways", 1.0)
+            }
+            RouteProfile.CUSTOM -> {
+                if (preferences.discourageLivingStreets) options.addProperty("use_living_streets", 0.0)
+                options.addProperty("use_tracks", 0.0)
+                options.addProperty("use_highways", (0.45 + preferences.customMinorRoadPenaltySeconds / 1_000.0).coerceIn(0.0, 1.0))
+            }
+        }
+        return CostingProfile(costing, options)
+    }
+
+    private fun profiles(preferences: RoutingPreferences): List<RouteProfile> = when (preferences.mode) {
+        RoutingMode.FASTEST -> listOf(RouteProfile.FASTEST, RouteProfile.BALANCED, RouteProfile.MAIN_ROADS, RouteProfile.SHORTEST)
+        RoutingMode.BALANCED -> listOf(RouteProfile.FASTEST, RouteProfile.BALANCED, RouteProfile.MAIN_ROADS, RouteProfile.SHORTEST)
+        RoutingMode.MAIN_ROADS_PREFERRED -> listOf(RouteProfile.MAIN_ROADS, RouteProfile.BALANCED, RouteProfile.FASTEST, RouteProfile.SHORTEST)
+        RoutingMode.SHORTEST -> listOf(RouteProfile.SHORTEST, RouteProfile.FASTEST, RouteProfile.BALANCED, RouteProfile.MAIN_ROADS)
+        RoutingMode.CUSTOM -> listOf(RouteProfile.CUSTOM, RouteProfile.BALANCED, RouteProfile.FASTEST, RouteProfile.MAIN_ROADS, RouteProfile.SHORTEST)
     }
 
     companion object {
@@ -52,21 +140,22 @@ class ValhallaRoutingEngine(private val baseUrl: String, private val client: OkH
 }
 
 object ValhallaRouteParser {
-    fun parse(json: String): RouteBundle {
+    fun parse(json: String, profile: RouteProfile = RouteProfile.FASTEST): RouteBundle {
         val root = JsonParser.parseString(json).asJsonObject
         val trips = mutableListOf(root.requireObject("trip"))
         root.getAsJsonArray("alternates")?.forEach { alternate ->
             val container = alternate.asJsonObject
             trips += (container.getAsJsonObject("trip") ?: container)
         }
-        return RouteBundle(trips.mapIndexed { index, trip -> parseTrip(trip, index) })
+        return RouteBundle(trips.mapIndexed { index, trip -> parseTrip(trip, index, profile) })
     }
 
-    private fun parseTrip(trip: JsonObject, index: Int): RoutePlan {
+    private fun parseTrip(trip: JsonObject, index: Int, profile: RouteProfile): RoutePlan {
         val legs = trip.getAsJsonArray("legs") ?: error("Route has no legs")
         require(legs.size() == 1) { "Only single-leg routes are supported" }
         val leg = legs[0].asJsonObject
-        val points = Polyline6.decode(leg.requireString("shape"))
+        val shape = leg.requireString("shape")
+        val points = Polyline6.decode(shape)
         val summary = trip.requireObject("summary")
         val maneuvers = leg.getAsJsonArray("maneuvers")?.map { item ->
             val maneuver = item.asJsonObject
@@ -76,14 +165,20 @@ object ValhallaRouteParser {
                 beginShapeIndex = maneuver.requireInt("begin_shape_index").also { require(it in points.indices) },
                 distanceMetres = maneuver.requireDouble("length") * 1_000.0,
                 roundaboutExitNumber = maneuver.get("roundabout_exit_count")?.takeUnless { it.isJsonNull }?.asInt?.takeIf { it > 0 },
+                laneGuidance = parseLaneGuidance(maneuver),
             )
         } ?: emptyList()
         return RoutePlan(
-            id = "valhalla-$index-${leg.requireString("shape").hashCode()}",
+            id = "valhalla-$profile-$index-${shape.hashCode()}",
             points = points,
             maneuvers = maneuvers,
             distanceMetres = summary.requireDouble("length") * 1_000.0,
             durationSeconds = summary.requireDouble("time"),
+            profile = profile,
+            hasHighway = summary.booleanOrFalse("has_highway"),
+            hasToll = summary.booleanOrFalse("has_toll"),
+            hasFerry = summary.booleanOrFalse("has_ferry"),
+            routerCost = summary.doubleOrNull("cost"),
         ).also { require(it.distanceMetres >= 0 && it.durationSeconds >= 0) }
     }
 
@@ -91,4 +186,42 @@ object ValhallaRouteParser {
     private fun JsonObject.requireString(key: String): String = get(key)?.takeUnless { it.isJsonNull }?.asString ?: error("Missing $key")
     private fun JsonObject.requireInt(key: String): Int = get(key)?.takeUnless { it.isJsonNull }?.asInt ?: error("Missing $key")
     private fun JsonObject.requireDouble(key: String): Double = get(key)?.takeUnless { it.isJsonNull }?.asDouble ?: error("Missing $key")
+    private fun JsonObject.booleanOrFalse(key: String): Boolean = get(key)?.takeUnless { it.isJsonNull }?.asBoolean ?: false
+    private fun JsonObject.doubleOrNull(key: String): Double? = get(key)?.takeUnless { it.isJsonNull }?.asDouble
+
+    private fun parseLaneGuidance(maneuver: JsonObject): ManeuverLaneGuidance? {
+        val laneJson = maneuver.getAsJsonArray("lanes") ?: return null
+        if (laneJson.size() == 0) return null
+        val lanes = laneJson.map { item ->
+            val lane = item.asJsonObject
+            val directions = lane.getAsJsonArray("directions")?.mapNotNull { direction ->
+                direction.takeUnless { it.isJsonNull }?.asString?.let(LaneDirection::parse)
+            }.orEmpty().ifEmpty { listOf(LaneDirection.UNKNOWN) }
+            LaneRecommendation(
+                directions = directions,
+                valid = lane.booleanOrNull("valid"),
+                active = lane.booleanOrNull("active"),
+                destination = lane.textOrNull("destination") ?: lane.textOrNull("destinations"),
+            )
+        }
+        val confidence = when {
+            lanes.any { it.active == true && it.valid == true } -> LaneConfidence.HIGH
+            lanes.any { it.valid != null } -> LaneConfidence.MEDIUM
+            else -> LaneConfidence.LOW
+        }
+        return ManeuverLaneGuidance(lanes, confidence)
+    }
+
+    private fun JsonObject.booleanOrNull(key: String): Boolean? {
+        val value = get(key)?.takeUnless { it.isJsonNull } ?: return null
+        val primitive = value.asJsonPrimitive
+        if (primitive.isBoolean) return primitive.asBoolean
+        return primitive.asString.toBooleanStrictOrNull()
+    }
+
+    private fun JsonObject.textOrNull(key: String): String? {
+        val value = get(key)?.takeUnless { it.isJsonNull } ?: return null
+        if (value.isJsonArray) return value.asJsonArray.mapNotNull { it.takeUnless { item -> item.isJsonNull }?.asString }.joinToString(" · ").takeIf { it.isNotBlank() }
+        return value.asString.takeIf { it.isNotBlank() }
+    }
 }

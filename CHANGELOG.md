@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased — Phase 1 foundation
+## Unreleased — Routing and lane guidance work
+
+- Added parallel Valhalla candidate requests for Fastest, Balanced, Main Roads, Shortest, and Custom profiles.
+- Added route-level highway/toll/ferry metadata, geometric duplicate filtering, routing-mode scoring, configurable local preferences, and route selection explanations.
+- Added tests for time allowances, distance ranking, major-road preference, toll avoidance, geometry overlap, and reroute savings thresholds.
+- Kept live traffic and traffic-triggered rerouting explicitly pending; route predictions remain baseline Valhalla estimates.
+- Added Valhalla lane metadata parsing, confidence classification, and a lane diagram in the navigation banner; real mapped-lane and device rendering checks remain pending.
+- Added GPS speed smoothing, acceleration-aware decision timing, configurable lane preparation, stable preview/preparation/final states, and nine deterministic adaptive timing tests.
+
+## Phase 1 and Phase 2 foundation
 
 - Created Project Meridian Android project for RoadLogic.
 - Added MapLibre map, foreground location permission flow, destination selection, and local display settings.

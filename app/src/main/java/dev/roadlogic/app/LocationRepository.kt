@@ -16,6 +16,7 @@ data class LocationFix(
     val accuracyMetres: Float,
     val speedMetresPerSecond: Float?,
     val bearingDegrees: Float?,
+    val speedAccuracyMetresPerSecond: Float? = null,
 )
 
 class LocationRepository(context: Context) {
@@ -31,6 +32,7 @@ class LocationRepository(context: Context) {
             location.accuracy,
             location.speed.takeIf { location.hasSpeed() },
             location.bearing.takeIf { location.hasBearing() },
+            location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
         )
     }
 

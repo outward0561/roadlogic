@@ -27,6 +27,8 @@ class RouteProgressTrackerTest {
         val middle = tracker.update(route.points[1], nowMillis = 2_000)
         assertTrue(middle.distanceRemainingMetres < start.distanceRemainingMetres)
         assertEquals(26, middle.nextManeuver?.type)
+        assertEquals("synthetic-route:1:26", middle.maneuverKey)
+        assertTrue(middle.followingJunctionDistanceMetres!! > 0.0)
         assertTrue(middle.estimatedArrivalMillis > 2_000)
         assertTrue(tracker.update(route.points.last()).completed)
     }

@@ -18,6 +18,11 @@ class ValhallaLiveTest {
             )
         }
         assertTrue(routes.routes.isNotEmpty())
+        val profiles = routes.routes.map { it.profile }.toSet()
+        assertTrue("Valhalla auto profile returned no candidate", RouteProfile.FASTEST in profiles)
+        assertTrue("Valhalla Balanced profile returned no candidate", RouteProfile.BALANCED in profiles)
+        assertTrue("Valhalla Main Roads profile returned no candidate", RouteProfile.MAIN_ROADS in profiles)
+        assertTrue("Valhalla auto_shorter profile returned no candidate", RouteProfile.SHORTEST in profiles)
         assertTrue(routes.routes[0].points.size > 2)
         assertTrue(routes.routes[0].maneuvers.any { it.isRoundabout && it.roundaboutExitNumber != null })
     }

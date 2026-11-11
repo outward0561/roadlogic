@@ -1,7 +1,23 @@
 # Routing
 
-Phase 2 now uses a replaceable `RoutingEngine` interface backed by locally hosted Valhalla. It requests route alternatives, parses Valhalla polyline6 geometry and maneuvers, displays the route, and tracks progress. Traffic is not integrated, so returned times are Valhalla baseline estimates. Phase 3 will generate distinct candidates with varied costing and route overlap limits, then score them with:
+The `RoutingEngine` interface isolates the Valhalla HTTP backend. A route request asks Valhalla for candidates from independent costing profiles: ordinary `auto`, a Balanced profile that discourages living streets and tracks, a Main Roads profile that favors highways, and `auto_shorter`. Custom mode adds a profile tuned from the user's minor-road setting. Requests run concurrently; a failed profile is skipped if another profile returns a valid route.
 
-`RouteCost = PredictedTime + RoadPenalty + ManoeuvrePenalty + ComfortPenalty + ReliabilityPenalty`
+Valhalla summaries provide the route geometry, predicted time, distance, router cost, and route-level toll, ferry, and highway flags. Router cost is retained as metadata and is not treated as travel time. The app removes routes whose sampled geometries overlap by at least 88% within 40 metres, then sorts the remaining candidates by the selected mode. Alternatives are produced by different costing profiles and Valhalla's alternate search, not by changing labels on one route.
 
-Predicted journey time remains separate from preference cost. Balanced mode will initially allow the smaller of 10% or five minutes over the fastest credible route. The reroute saving threshold starts at four minutes. These are experimental defaults, not claims of real-world validation.
+## Selection policy
+
+- **Fastest:** lowest predicted travel time, with requested toll/ferry avoidance.
+- **Balanced:** considers only candidates within the smaller of the configured additional minutes and percentage. Defaults are five minutes and 10%. It then adds junction-complexity and profile preference costs.
+- **Main Roads Preferred:** uses the same configurable time allowance and favors the Main Roads costing profile and Valhalla's route-level `has_highway` flag.
+- **Shortest:** ranks by route distance, not estimated time.
+- **Custom:** applies configurable manoeuvre and minor-road penalties.
+
+The result retains the original predicted duration. Preference penalties affect candidate ranking only; they are not added to the ETA. Each selected route carries a short reason for the ranking. Toll and ferry avoidance is sent to Valhalla as a costing preference and is also applied during candidate filtering when a clean alternative exists. It does not override legal access restrictions or make an otherwise inaccessible destination reachable.
+
+## Limits
+
+The current Valhalla response does not expose complete per-segment road classes to the app. Main Roads Preferred therefore uses a profile and a route-level highway flag, which cannot distinguish every motorway, A-road, B-road, or residential segment. Living-street preference is applied to candidate generation; the app does not yet independently inspect every route edge. Traffic, incident data, travel-time confidence, and observed junction delay are not integrated, so reliability penalty is zero and current ETAs are Valhalla baseline estimates. No real-world ETA accuracy claim is made.
+
+The four-minute default reroute-saving threshold is stored and a pure policy helper is tested. It is not yet used for traffic detour suggestions because no traffic feed is connected. Off-route recovery remains separate: it recalculates after the driver leaves the current route.
+
+The local Valhalla setup is documented in [backend/valhalla/README.md](backend/valhalla/README.md). The app sends origin and destination coordinates to the configured routing server; the development default is an emulator address and debug builds allow local HTTP. Release builds require HTTPS.

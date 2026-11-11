@@ -1,13 +1,20 @@
 package dev.roadlogic.app
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.roadlogic.app.navigation.NavigationProgress
 import dev.roadlogic.app.navigation.RouteProgressTracker
+import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceController
+import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceState
+import dev.roadlogic.app.lanes.LaneConfidence
+import dev.roadlogic.app.lanes.LaneGuidancePreferences
 import dev.roadlogic.app.routing.RouteBundle
+import dev.roadlogic.app.routing.RouteScorer
 import dev.roadlogic.app.routing.RoutingEngine
+import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRoutingEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -32,7 +39,9 @@ class AppViewModel(context: Context) : ViewModel() {
     private val mutableRouteError = MutableStateFlow<String?>(null)
     private val mutableNavigationMode = MutableStateFlow(NavigationMode.NONE)
     private val mutableNavigationProgress = MutableStateFlow<NavigationProgress?>(null)
+    private val mutableAdaptiveLaneGuidance = MutableStateFlow<AdaptiveLaneGuidanceState?>(null)
     private val mutableSimulatedFix = MutableStateFlow<LocationFix?>(null)
+    private val laneGuidanceController = AdaptiveLaneGuidanceController()
     private var tracker: RouteProgressTracker? = null
     private var routingJob: Job? = null
     private var simulationJob: Job? = null
@@ -49,6 +58,7 @@ class AppViewModel(context: Context) : ViewModel() {
     val routeError = mutableRouteError.asStateFlow()
     val navigationMode = mutableNavigationMode.asStateFlow()
     val navigationProgress = mutableNavigationProgress.asStateFlow()
+    val adaptiveLaneGuidance = mutableAdaptiveLaneGuidance.asStateFlow()
     val simulatedFix = mutableSimulatedFix.asStateFlow()
     val isGpsNavigationActive: Boolean get() = mutableNavigationMode.value == NavigationMode.GPS
     val settings = settingsRepository.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -59,6 +69,9 @@ class AppViewModel(context: Context) : ViewModel() {
                 if (fix != null && mutableNavigationMode.value == NavigationMode.GPS) {
                     val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
                     mutableNavigationProgress.value = progress
+                    mutableAdaptiveLaneGuidance.value = progress?.let {
+                        calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
+                    }
                     if (progress?.offRoute == true && System.currentTimeMillis() - lastRecalculationMillis > 30_000) {
                         lastRecalculationMillis = System.currentTimeMillis()
                         calculateRoute(fix.coordinates)
@@ -112,6 +125,10 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun calculateRoute(originOverride: Coordinates? = null) {
+        calculateRouteWithPreferences(originOverride, settings.value.routingPreferences)
+    }
+
+    private fun calculateRouteWithPreferences(originOverride: Coordinates?, preferences: RoutingPreferences) {
         val destination = mutableDestination.value ?: return
         val origin = originOverride ?: mutableManualOrigin.value ?: location.value?.coordinates
         if (origin == null) {
@@ -125,13 +142,20 @@ class AppViewModel(context: Context) : ViewModel() {
             mutableRouteError.value = null
             try {
                 val engine: RoutingEngine = ValhallaRoutingEngine(settings.value.routingServerUrl)
-                val bundle = engine.calculate(origin, destination)
+                val candidates = engine.calculate(origin, destination, preferences = preferences)
+                val bundle = candidates.copy(routes = RouteScorer.rank(candidates.routes, preferences))
                 if (requestId != routeRequestId) return@launch
                 mutableRoutes.value = bundle
                 mutableRouteIndex.value = 0
                 if (mutableNavigationMode.value == NavigationMode.GPS) {
                     tracker = RouteProgressTracker(bundle.routes[0])
-                    location.value?.let { mutableNavigationProgress.value = tracker?.update(it.coordinates, it.accuracyMetres) }
+                    location.value?.let { fix ->
+                        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
+                        mutableNavigationProgress.value = progress
+                        mutableAdaptiveLaneGuidance.value = progress?.let {
+                            calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
+                        }
+                    }
                 }
             } catch (exception: Exception) {
                 if (exception !is kotlinx.coroutines.CancellationException) {
@@ -156,7 +180,11 @@ class AppViewModel(context: Context) : ViewModel() {
         stopNavigation()
         tracker = RouteProgressTracker(route)
         mutableNavigationMode.value = NavigationMode.GPS
-        mutableNavigationProgress.value = tracker?.update(fix.coordinates, fix.accuracyMetres)
+        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
+        mutableNavigationProgress.value = progress
+        mutableAdaptiveLaneGuidance.value = progress?.let {
+            calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
+        }
         return true
     }
 
@@ -175,6 +203,12 @@ class AppViewModel(context: Context) : ViewModel() {
                 mutableSimulatedFix.value = LocationFix(point, 5f, speed, null)
                 val progress = simulationTracker.update(point, 5f)
                 mutableNavigationProgress.value = progress
+                mutableAdaptiveLaneGuidance.value = calculateAdaptiveLaneGuidance(
+                    progress,
+                    speed,
+                    5f,
+                    settings.value.laneGuidancePreferences,
+                )
                 if (progress.completed || distance >= simulationTracker.geometryLengthMetres) break
                 delay(250)
                 along += speed * 5.0 // 20x replay speed at four updates per second.
@@ -188,8 +222,10 @@ class AppViewModel(context: Context) : ViewModel() {
         simulationJob?.cancel()
         simulationJob = null
         tracker = null
+        laneGuidanceController.reset()
         mutableNavigationMode.value = NavigationMode.NONE
         mutableNavigationProgress.value = null
+        mutableAdaptiveLaneGuidance.value = null
         mutableSimulatedFix.value = null
     }
 
@@ -198,6 +234,43 @@ class AppViewModel(context: Context) : ViewModel() {
     fun setUnits(value: DistanceUnits) = viewModelScope.launch { settingsRepository.setUnits(value) }
     fun setSpokenInstructions(value: Boolean) = viewModelScope.launch { settingsRepository.setSpokenInstructions(value) }
     fun setRoutingServerUrl(value: String) = viewModelScope.launch { settingsRepository.setRoutingServerUrl(value) }
+    fun setRoutingPreferences(value: RoutingPreferences) = viewModelScope.launch {
+        settingsRepository.setRoutingPreferences(value)
+        if (mutableDestination.value != null) calculateRouteWithPreferences(null, value)
+    }
+    fun setLaneGuidancePreferences(value: LaneGuidancePreferences) = viewModelScope.launch {
+        settingsRepository.setLaneGuidancePreferences(value)
+        val progress = mutableNavigationProgress.value
+        val fix = location.value
+        if (progress != null && fix != null) {
+            mutableAdaptiveLaneGuidance.value = calculateAdaptiveLaneGuidance(progress, fix.speedMetresPerSecond, fix.accuracyMetres, value, fix.speedAccuracyMetresPerSecond)
+        }
+    }
+
+    private fun calculateAdaptiveLaneGuidance(
+        progress: NavigationProgress,
+        speedMetresPerSecond: Float?,
+        accuracyMetres: Float,
+        preferences: LaneGuidancePreferences,
+        speedAccuracyMetresPerSecond: Float? = null,
+    ): AdaptiveLaneGuidanceState {
+        val maneuver = progress.nextManeuver
+        val laneGuidance = maneuver?.laneGuidance
+        return laneGuidanceController.update(
+            maneuverKey = progress.maneuverKey,
+            distanceToManeuverMetres = progress.distanceToManeuverMetres,
+            followingJunctionDistanceMetres = progress.followingJunctionDistanceMetres,
+            measuredSpeedMetresPerSecond = speedMetresPerSecond,
+            accuracyMetres = accuracyMetres,
+            laneCount = laneGuidance?.lanes?.size ?: 0,
+            isRoundabout = maneuver?.isRoundabout == true,
+            motorwaySplit = false,
+            hasUsableLaneData = laneGuidance != null && laneGuidance.confidence != LaneConfidence.LOW,
+            preferences = preferences,
+            timeMillis = SystemClock.elapsedRealtime(),
+            speedAccuracyMetresPerSecond = speedAccuracyMetresPerSecond,
+        )
+    }
 
     override fun onCleared() {
         if (mutableNavigationMode.value != NavigationMode.GPS) locationRepository.stop()

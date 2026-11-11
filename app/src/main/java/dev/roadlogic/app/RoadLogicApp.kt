@@ -15,11 +15,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.roadlogic.app.routing.RoutingMode
 
 @Composable
 fun RoadLogicApp(
@@ -67,6 +70,7 @@ private fun MapScreen(
     val routeIndex by model.routeIndex.collectAsStateWithLifecycle()
     val navigationMode by model.navigationMode.collectAsStateWithLifecycle()
     val navigationProgress by model.navigationProgress.collectAsStateWithLifecycle()
+    val adaptiveLaneGuidance by model.adaptiveLaneGuidance.collectAsStateWithLifecycle()
     val simulatedFix by model.simulatedFix.collectAsStateWithLifecycle()
     var latitude by rememberSaveable { mutableStateOf("") }
     var longitude by rememberSaveable { mutableStateOf("") }
@@ -90,7 +94,7 @@ private fun MapScreen(
         ) {
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    if (navigationProgress != null) NavigationBanner(navigationProgress!!, settings.units)
+                    if (navigationProgress != null) NavigationBanner(navigationProgress!!, settings.units, adaptiveLaneGuidance)
                     else {
                         Text("RoadLogic", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Long-press the map to select a destination", style = MaterialTheme.typography.bodySmall)
@@ -159,6 +163,8 @@ private fun MapScreen(
 private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     var routingServerDraft by rememberSaveable { mutableStateOf(settings.routingServerUrl) }
+    var routingPreferencesDraft by remember(settings.routingPreferences) { mutableStateOf(settings.routingPreferences) }
+    var laneGuidancePreferencesDraft by remember(settings.laneGuidancePreferences) { mutableStateOf(settings.laneGuidancePreferences) }
     LaunchedEffect(settings.routingServerUrl) { routingServerDraft = settings.routingServerUrl }
     Scaffold(topBar = {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -167,7 +173,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Appearance", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MapTheme.entries.forEach { option ->
@@ -180,6 +186,105 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     FilterChip(selected = settings.units == option, onClick = { model.setUnits(option) }, label = { Text(if (option == DistanceUnits.IMPERIAL) "Miles / mph" else "Kilometres / km/h") })
                 }
             }
+            Text("Routing mode", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(RoutingMode.FASTEST, RoutingMode.BALANCED).forEach { mode ->
+                    FilterChip(
+                        selected = routingPreferencesDraft.mode == mode,
+                        onClick = { routingPreferencesDraft = routingPreferencesDraft.copy(mode = mode) },
+                        label = { Text(if (mode == RoutingMode.FASTEST) "Fastest" else "Balanced") },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(RoutingMode.MAIN_ROADS_PREFERRED, RoutingMode.SHORTEST).forEach { mode ->
+                    FilterChip(
+                        selected = routingPreferencesDraft.mode == mode,
+                        onClick = { routingPreferencesDraft = routingPreferencesDraft.copy(mode = mode) },
+                        label = { Text(if (mode == RoutingMode.MAIN_ROADS_PREFERRED) "Main roads" else "Shortest") },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val mode = RoutingMode.CUSTOM
+                FilterChip(
+                    selected = routingPreferencesDraft.mode == mode,
+                    onClick = { routingPreferencesDraft = routingPreferencesDraft.copy(mode = mode) },
+                    label = { Text("Custom") },
+                )
+            }
+            Text("Additional time allowed for Balanced and Main roads: ${routingPreferencesDraft.maximumExtraMinutes.toInt()} min and ${(routingPreferencesDraft.maximumExtraFraction * 100).toInt()}% maximum", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = routingPreferencesDraft.maximumExtraMinutes.toFloat(),
+                onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(maximumExtraMinutes = it.toDouble()) },
+                valueRange = 0f..20f,
+            )
+            Slider(
+                value = routingPreferencesDraft.maximumExtraFraction.toFloat(),
+                onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(maximumExtraFraction = it.toDouble()) },
+                valueRange = 0f..0.25f,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(routingPreferencesDraft.avoidTolls, onCheckedChange = { routingPreferencesDraft = routingPreferencesDraft.copy(avoidTolls = it) })
+                Text("Avoid toll roads")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(routingPreferencesDraft.avoidFerries, onCheckedChange = { routingPreferencesDraft = routingPreferencesDraft.copy(avoidFerries = it) })
+                Text("Avoid ferries")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(routingPreferencesDraft.discourageLivingStreets, onCheckedChange = { routingPreferencesDraft = routingPreferencesDraft.copy(discourageLivingStreets = it) })
+                Text("Discourage residential shortcuts")
+            }
+            if (routingPreferencesDraft.mode == RoutingMode.CUSTOM) {
+                Text("Junction penalty: ${routingPreferencesDraft.customManeuverPenaltySeconds.toInt()} sec per manoeuvre", style = MaterialTheme.typography.bodyMedium)
+                Slider(
+                    value = routingPreferencesDraft.customManeuverPenaltySeconds.toFloat(),
+                    onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(customManeuverPenaltySeconds = it.toDouble()) },
+                    valueRange = 0f..60f,
+                )
+                Text("Minor-road penalty: ${routingPreferencesDraft.customMinorRoadPenaltySeconds.toInt()} sec", style = MaterialTheme.typography.bodyMedium)
+                Slider(
+                    value = routingPreferencesDraft.customMinorRoadPenaltySeconds.toFloat(),
+                    onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(customMinorRoadPenaltySeconds = it.toDouble()) },
+                    valueRange = 0f..300f,
+                )
+            }
+            Text("Minimum traffic reroute saving: ${routingPreferencesDraft.rerouteSavingMinutes.toInt()} min", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = routingPreferencesDraft.rerouteSavingMinutes.toFloat(),
+                onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(rerouteSavingMinutes = it.toDouble()) },
+                valueRange = 0f..10f,
+            )
+            Text("Traffic feeds and traffic-based reroute suggestions are not connected yet.", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = { model.setRoutingPreferences(routingPreferencesDraft) }) { Text("Save routing preferences") }
+            Text("Lane guidance", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(laneGuidancePreferencesDraft.enabled, onCheckedChange = { laneGuidancePreferencesDraft = laneGuidancePreferencesDraft.copy(enabled = it) })
+                Text("Show lane guidance when lane data is available")
+            }
+            Text("Base preparation time: ${laneGuidancePreferencesDraft.preparationTimeSeconds.toInt()} sec", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = laneGuidancePreferencesDraft.preparationTimeSeconds.toFloat(),
+                onValueChange = { laneGuidancePreferencesDraft = laneGuidancePreferencesDraft.copy(preparationTimeSeconds = it.toDouble()) },
+                valueRange = 20f..180f,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(laneGuidancePreferencesDraft.alwaysShowUpcoming, onCheckedChange = { laneGuidancePreferencesDraft = laneGuidancePreferencesDraft.copy(alwaysShowUpcoming = it) })
+                Text("Always show upcoming lane information")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(laneGuidancePreferencesDraft.complexityAdjustmentEnabled, onCheckedChange = { laneGuidancePreferencesDraft = laneGuidancePreferencesDraft.copy(complexityAdjustmentEnabled = it) })
+                Text("Adjust timing for junction complexity")
+            }
+            Text("Lane diagram size: ${(laneGuidancePreferencesDraft.diagramScale * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = laneGuidancePreferencesDraft.diagramScale.toFloat(),
+                onValueChange = { laneGuidancePreferencesDraft = laneGuidancePreferencesDraft.copy(diagramScale = it.toDouble()) },
+                valueRange = 0.75f..1.5f,
+            )
+            Text("Simple junctions use a shorter lead time; complex junctions add 30 seconds. Decision points are estimated from maneuver distance.", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = { model.setLaneGuidancePreferences(laneGuidancePreferencesDraft) }) { Text("Save lane guidance") }
             Text("Development routing server", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = routingServerDraft,

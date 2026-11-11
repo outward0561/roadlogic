@@ -1,6 +1,7 @@
 package dev.roadlogic.app.routing
 
 import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 
 data class RouteManeuver(
     val type: Int,
@@ -8,9 +9,36 @@ data class RouteManeuver(
     val beginShapeIndex: Int,
     val distanceMetres: Double,
     val roundaboutExitNumber: Int?,
+    val laneGuidance: ManeuverLaneGuidance? = null,
 ) {
     val isRoundabout: Boolean get() = type == 26
 }
+
+enum class RoutingMode { FASTEST, BALANCED, MAIN_ROADS_PREFERRED, SHORTEST, CUSTOM }
+
+enum class RouteProfile { FASTEST, BALANCED, MAIN_ROADS, SHORTEST, CUSTOM }
+
+data class RoutingPreferences(
+    val mode: RoutingMode = RoutingMode.BALANCED,
+    val avoidTolls: Boolean = false,
+    val avoidFerries: Boolean = false,
+    val discourageLivingStreets: Boolean = true,
+    val maximumExtraMinutes: Double = 5.0,
+    val maximumExtraFraction: Double = 0.10,
+    val rerouteSavingMinutes: Double = 4.0,
+    val customManeuverPenaltySeconds: Double = 18.0,
+    val customMinorRoadPenaltySeconds: Double = 90.0,
+)
+
+data class RouteCost(
+    val predictedTimeSeconds: Double,
+    val roadPreferencePenaltySeconds: Double,
+    val maneuverPenaltySeconds: Double,
+    val reliabilityPenaltySeconds: Double,
+    val selectionScore: Double,
+    val selectionMetric: String,
+    val reason: String,
+)
 
 data class RoutePlan(
     val id: String,
@@ -19,6 +47,13 @@ data class RoutePlan(
     val distanceMetres: Double,
     val durationSeconds: Double,
     val source: String = "Valhalla",
+    val profile: RouteProfile = RouteProfile.FASTEST,
+    val hasHighway: Boolean = false,
+    val hasToll: Boolean = false,
+    val hasFerry: Boolean = false,
+    val routerCost: Double? = null,
+    val selectionReason: String = "",
+    val cost: RouteCost? = null,
 )
 
 data class RouteBundle(val routes: List<RoutePlan>) {
@@ -26,5 +61,10 @@ data class RouteBundle(val routes: List<RoutePlan>) {
 }
 
 interface RoutingEngine {
-    suspend fun calculate(origin: Coordinates, destination: Coordinates, alternatives: Int = 2): RouteBundle
+    suspend fun calculate(
+        origin: Coordinates,
+        destination: Coordinates,
+        alternatives: Int = 2,
+        preferences: RoutingPreferences = RoutingPreferences(),
+    ): RouteBundle
 }
