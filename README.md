@@ -1,6 +1,6 @@
 # RoadLogic — Project Meridian
 
-RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current foundation displays an online MapLibre map, obtains foreground location with permission, lets users select a destination by long-press or coordinates, and saves basic settings. It does not yet calculate routes or navigate.
+RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current foundation displays an online MapLibre map, obtains foreground location with permission, lets users select a destination by long-press or coordinates, and saves basic settings. It also requests routes from a configurable Valhalla endpoint and tracks navigation progress; device navigation remains unverified.
 
 ## Build
 
