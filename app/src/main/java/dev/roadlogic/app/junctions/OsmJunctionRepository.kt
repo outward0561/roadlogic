@@ -10,6 +10,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.FormBody
 import java.io.File
+import java.io.ByteArrayInputStream
+import javax.xml.parsers.SAXParserFactory
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
 import kotlin.math.*
 
 /** Bounded development acquisition. Full way node membership prevents proximity-only counting. */
@@ -23,34 +27,34 @@ class OsmJunctionRepository(context: Context) {
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
 
-    /** Loads visible signal markers without requiring a route. Requests stay bounded and cached. */
+    /** Loads one bounded OSM API tile near the map center without requiring a route. */
     suspend fun loadVisibleSignals(visible: OsmMapBounds): List<dev.roadlogic.app.Coordinates> = withContext(Dispatchers.IO) {
         mutableLoading.value = true
         mutableError.value = null
         try {
         val centerLat = (visible.south + visible.north) / 2.0
         val centerLon = (visible.west + visible.east) / 2.0
-        val area = (visible.north - visible.south).coerceAtLeast(0.0) * (visible.east - visible.west).coerceAtLeast(0.0)
-        val scale = if (area > 0.03) kotlin.math.sqrt(0.03 / area) else 1.0
-        val halfLat = (visible.north - visible.south) * scale / 2.0
-        val halfLon = (visible.east - visible.west) * scale / 2.0
-        val south = floor((centerLat - halfLat) * 100.0) / 100.0
-        val west = floor((centerLon - halfLon) * 100.0) / 100.0
-        val north = ceil((centerLat + halfLat) * 100.0) / 100.0
-        val east = ceil((centerLon + halfLon) * 100.0) / 100.0
+        // The OSM map endpoint caps each response at 50,000 nodes. A 0.005° tile is a
+        // small, predictable request; panning loads adjacent tiles at the normal rate limit.
+        val south = floor(centerLat * 200.0) / 200.0
+        val west = floor(centerLon * 200.0) / 200.0
+        val north = south + 0.005
+        val east = west + 0.005
         val bounds = "$south,$west,$north,$east"
-        val file = File(cache, "signals-${bounds.hashCode()}.json")
+        val file = File(cache, "signals-${bounds.hashCode()}.xml")
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 7 * 86_400_000L) {
             if (System.currentTimeMillis() - prefs.getLong("lastQuery", 0L) >= 60_000L) {
                 prefs.edit().putLong("lastQuery", System.currentTimeMillis()).apply()
-                val query = "[out:json][timeout:12];node[highway=traffic_signals]($bounds);out body;"
                 try {
-                    val endpoint = prefs.getString("endpoint", "https://overpass-api.de/api/interpreter")!!
-                    client.newCall(Request.Builder().url(endpoint).header("User-Agent", "RoadLogic/0.1 (https://github.com/outward0561/roadlogic)").post(FormBody.Builder().add("data", query).build()).build()).execute().use {
+                    val endpoint = prefs.getString("mapEndpoint", "https://api.openstreetmap.org/api/0.6/map")!!
+                    val url = "$endpoint?bbox=$west,$south,$east,$north"
+                    client.newCall(Request.Builder().url(url).header("User-Agent", "RoadLogic/0.1 (https://github.com/outward0561/roadlogic)").get().build()).execute().use {
                         if (!it.isSuccessful) error("OpenStreetMap signal service returned HTTP ${it.code}")
-                        val payload = it.body!!.string()
-                        JsonParser.parseString(payload).asJsonObject.getAsJsonArray("elements") ?: error("Missing OSM elements")
-                        file.writeText(payload)
+                        val body = it.body ?: error("OpenStreetMap returned an empty response")
+                        if (body.contentLength() > 8_000_000L) error("OpenStreetMap tile exceeded the size limit")
+                        val payload = body.bytes()
+                        parseOsmSignalNodes(payload)
+                        file.writeBytes(payload)
                     }
                 } catch (failure: Exception) {
                     mutableError.value = failure.message ?: "OpenStreetMap signal data is unavailable"
@@ -60,20 +64,48 @@ class OsmJunctionRepository(context: Context) {
             }
         }
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 30 * 86_400_000L) return@withContext emptyList()
-        val elements = runCatching { JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("elements") }.getOrNull() ?: return@withContext emptyList()
-        val signals = elements.mapNotNull { element ->
-            runCatching {
-                val node = element.asJsonObject
-                if (node["type"].asString != "node" || node.getAsJsonObject("tags")?.get("highway")?.asString != "traffic_signals") return@runCatching null
-                val point = dev.roadlogic.app.Coordinates(node["lat"].asDouble, node["lon"].asDouble)
-                point.takeIf { it.latitude in south..north && it.longitude in west..east }
-            }.getOrNull()
-        }.distinct()
+        val signals = runCatching { parseOsmSignalNodes(file.readBytes()) }.getOrElse {
+            mutableError.value = "Cached OSM signal data is invalid"
+            emptyList()
+        }
         mutableSignals.value = signals
         signals
         } finally {
             mutableLoading.value = false
         }
+    }
+
+    private fun parseOsmSignalNodes(xml: ByteArray): List<dev.roadlogic.app.Coordinates> {
+        val points = mutableListOf<dev.roadlogic.app.Coordinates>()
+        val factory = SAXParserFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        }
+        factory.newSAXParser().parse(ByteArrayInputStream(xml), object : DefaultHandler() {
+            private var latitude: Double? = null
+            private var longitude: Double? = null
+            private var isNode = false
+            private var isSignal = false
+            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes) {
+                when (qName) {
+                    "node" -> {
+                        isNode = true
+                        latitude = attributes.getValue("lat")?.toDoubleOrNull()
+                        longitude = attributes.getValue("lon")?.toDoubleOrNull()
+                    }
+                    "tag" -> if (isNode && attributes.getValue("k") == "highway" && attributes.getValue("v") == "traffic_signals") isSignal = true
+                }
+            }
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                if (qName == "node") {
+                    if (isSignal) runCatching { dev.roadlogic.app.Coordinates(latitude!!, longitude!!) }.getOrNull()?.let(points::add)
+                    isNode = false
+                    isSignal = false
+                }
+            }
+        })
+        return points.distinct()
     }
     suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
         val points = routes.flatMap { it.points }

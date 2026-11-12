@@ -35,3 +35,5 @@ Mapped traffic-signal overlay: downloaded/cached highway=traffic_signals nodes r
 Map signal visibility correction: viewport changes now trigger debounced, bounded Overpass acquisition before any route exists. Markers update from cached or newly downloaded OSM signal nodes, and map-pan acquisition remains limited to one Overpass request per minute. Cached data remains visible offline. Device visual validation is still pending.
 
 Signal display follow-up: avoid the premature default-camera query, use a smaller signal-node-only Overpass request with an identifying User-Agent, and surface loading or service errors on the map. Public Overpass live check returned capacity timeout/502 in this environment, so data download is not verified here.
+
+Signal timeout fix: map markers now use the OpenStreetMap API map endpoint for a cached 0.005° tile centered on the viewport. A live request for the Coventry tile from the supplied screenshot returned HTTP 200 and contained a traffic-signal node. This path does not depend on Overpass; route preference topology analysis still does.
