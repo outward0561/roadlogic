@@ -73,5 +73,6 @@ Android instrumented regression tests exercise the actual Android parser, HTTP r
 - Persist the latest bounded map signal locations and coverage in private app storage.
 - Restore saved markers asynchronously during startup, before a new viewport request; cached locations remain available offline for up to 30 days.
 - Use an atomic, size-limited snapshot and ignore invalid or expired saved data safely.
+- CI build and existing JVM/Android suites passed in run 43289259523; direct stop/restart validation on a phone remains unverified.
 
 Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlogic/actions/runs/43283470067) passed 28 Android tests including the opt-in live HTTPS area download, and 56 JVM tests with one optional live-router skip. Debug APK uploaded; no physical-device test claimed.

@@ -22,7 +22,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | TfL disruption route UI and closure-aware ranking | Implemented, unverified | Optional by default, limited to TfL-listed London roads; on-device rendering and live closure route scenario need validation |
 | Live traffic speeds and speed-based ETA | Not started | TfL disruptions contain no live speeds; another licensed source is required |
 | Visible-area signal coverage | Tested | [CI 43283470067](https://github.com/outward0561/roadlogic/actions/runs/43283470067): 28 Android tests including a real bounded area download passed; 56 JVM tests with one optional live-router skip. Coverage/caching/DNS fallback verified; physical-phone rendering remains unverified. |
-| Restore saved signal markers after restart | Implemented, unverified | Latest eight loaded map areas are saved to a private atomic snapshot and restored at app start; version 0.1.2 build pending. |
+| Restore saved signal markers after restart | Implemented, unverified | Latest eight loaded map areas are saved to a private atomic snapshot and restored at app start. Version 0.1.2 builds in [CI run 43289259523](https://github.com/outward0561/roadlogic/actions/runs/43289259523); an on-device relaunch check remains. |
 | Map signal download/cache on Android | Tested | 14 deterministic Android 10 emulator tests and debug build passed in [CI run 43279061794](https://github.com/outward0561/roadlogic/actions/runs/43279061794). Includes reproduction of the old parser failure. One bounded tile per request; public-service availability and phone rendering remain unverified. |
 | Camera and road-feature alerts | Not started | Phase 7 |
 | Offline maps and routing | Not started | Phase 8; neither is currently provided |
