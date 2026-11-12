@@ -67,3 +67,5 @@ Android instrumented regression tests exercise the actual Android parser, HTTP r
 - Retained the official small-tile fallback with a single official-hostname retry on DNS/connection failures.
 - Added Android and JVM regression tests plus an opt-in live Android HTTPS check.
 - Kept routing/junction scoring unchanged. No full offline navigation or live signal phase information is claimed.
+
+Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlogic/actions/runs/43283470067) passed 28 Android tests including the opt-in live HTTPS area download, and 56 JVM tests with one optional live-router skip. Debug APK uploaded; no physical-device test claimed.
