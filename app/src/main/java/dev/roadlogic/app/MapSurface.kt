@@ -52,6 +52,7 @@ private const val DESTINATION_SOURCE = "roadlogic-destination"
 fun MapSurface(
     modifier: Modifier = Modifier,
     theme: MapTheme,
+    signals: List<Coordinates> = emptyList(),
     location: LocationFix?,
     destination: Coordinates?,
     route: RoutePlan?,
@@ -110,6 +111,24 @@ fun MapSurface(
             style.addLayer(LineLayer("roadlogic-route-line", ROUTE_SOURCE).withProperties(
                 lineColor(Color.rgb(31, 184, 174)), lineWidth(6f),
             ))
+            style.addSource(GeoJsonSource("roadlogic-signals"))
+            val icon = android.graphics.Bitmap.createBitmap(24, 48, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(icon)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.color = Color.WHITE
+            canvas.drawRoundRect(0f, 0f, 24f, 48f, 5f, 5f, paint)
+            paint.color = Color.rgb(25,25,25)
+            canvas.drawRoundRect(2f, 2f, 22f, 46f, 4f, 4f, paint)
+            listOf(Color.rgb(230,70,60), Color.rgb(245,185,40), Color.rgb(60,180,110)).forEachIndexed { index, color ->
+                paint.color = color
+                canvas.drawCircle(12f, 10f + index * 14f, 5f, paint)
+            }
+            style.addImage("traffic-signal", icon)
+            style.addLayer(org.maplibre.android.style.layers.SymbolLayer("roadlogic-signal-icons", "roadlogic-signals").withProperties(
+                org.maplibre.android.style.layers.PropertyFactory.iconImage("traffic-signal"),
+                org.maplibre.android.style.layers.PropertyFactory.iconSize(0.8f),
+                org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap(false),
+            ).apply { minZoom = 12f })
             style.addSource(GeoJsonSource(LOCATION_SOURCE))
             style.addLayer(CircleLayer("roadlogic-location-dot", LOCATION_SOURCE).withProperties(
                 circleColor(Color.rgb(47, 151, 239)), circleRadius(9f),
@@ -143,6 +162,14 @@ fun MapSurface(
         }
     }
 
+    LaunchedEffect(map, styleGeneration, signals) {
+        map?.style?.getSourceAs<GeoJsonSource>("roadlogic-signals")?.setGeoJson(
+            org.maplibre.geojson.FeatureCollection.fromFeatures(signals.map {
+                Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude))
+            })
+        )
+    }
+
     LaunchedEffect(map, route?.id) {
         if (route != null && !followNavigation) {
             val bounds = LatLngBounds.Builder().includes(route.points.map { LatLng(it.latitude, it.longitude) }).build()
@@ -156,7 +183,7 @@ fun MapSurface(
             Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
         ) {
-            Text("Long-press map", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
+            Text(if (signals.isEmpty()) "Long-press map" else "Mapped signals · not live", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
         }
     }
 }

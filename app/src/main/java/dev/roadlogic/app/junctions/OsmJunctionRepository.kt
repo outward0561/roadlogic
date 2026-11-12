@@ -1,5 +1,6 @@
 package dev.roadlogic.app.junctions
 
+import kotlinx.coroutines.flow.asStateFlow
 import android.content.Context
 import com.google.gson.JsonParser
 import dev.roadlogic.app.routing.RoutePlan
@@ -13,6 +14,8 @@ import kotlin.math.*
 
 /** Bounded development acquisition. Full way node membership prevents proximity-only counting. */
 class OsmJunctionRepository(context: Context) {
+    private val mutableSignals = kotlinx.coroutines.flow.MutableStateFlow<List<dev.roadlogic.app.Coordinates>>(emptyList())
+    val signals = mutableSignals.asStateFlow()
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
     suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
@@ -41,6 +44,7 @@ class OsmJunctionRepository(context: Context) {
         require(file.exists() && System.currentTimeMillis()-file.lastModified()<30*86400000L)
         val elements = JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("elements").map { it.asJsonObject }
         val nodes = elements.filter { it["type"].asString=="node" }.associateBy { it["id"].asLong }
+        mutableSignals.value = nodes.values.filter { it.getAsJsonObject("tags")?.get("highway")?.asString == "traffic_signals" }.mapNotNull { runCatching { dev.roadlogic.app.Coordinates(it["lat"].asDouble, it["lon"].asDouble) }.getOrNull() }
         val ways = elements.filter { it["type"].asString=="way" }
         routes.associate { route ->
             fun near(id: Long): Boolean {

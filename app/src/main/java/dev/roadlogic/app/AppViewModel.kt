@@ -41,6 +41,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
+    val mappedSignals = junctionRepository.signals
     private val junctionPrefs = context.getSharedPreferences("junction_preferences", Context.MODE_PRIVATE)
     val junctionSettings = MutableStateFlow(dev.roadlogic.app.junctions.JunctionSettings(junctionPrefs.getBoolean("enabled", true), junctionPrefs.getBoolean("roundabouts", true), junctionPrefs.getInt("extra", 5)))
     fun setJunctionSettings(value: dev.roadlogic.app.junctions.JunctionSettings) {

@@ -69,6 +69,7 @@ private fun MapScreen(
     onSettings: () -> Unit,
 ) {
     val fix by model.location.collectAsStateWithLifecycle()
+    val mappedSignals by model.mappedSignals.collectAsStateWithLifecycle()
     val destination by model.destination.collectAsStateWithLifecycle()
     val destinationLabel by model.destinationLabel.collectAsStateWithLifecycle()
     val searchForStart by model.searchForStart.collectAsStateWithLifecycle()
@@ -93,6 +94,7 @@ private fun MapScreen(
         MapSurface(
             modifier = Modifier.fillMaxSize(),
             theme = settings.theme,
+            signals = mappedSignals,
             location = simulatedFix ?: fix,
             destination = destination,
             route = routeBundle?.routes?.getOrNull(routeIndex),
