@@ -74,7 +74,6 @@ class AppViewModel(context: Context) : ViewModel() {
     private var routingJob: Job? = null
     private var placeSearchJob: Job? = null
     private var visibleSignalJob: Job? = null
-    private var visibleSignalRequestId = 0
     private var latestSignalBounds: dev.roadlogic.app.junctions.OsmMapBounds? = null
     private var placeSearchRequestId = 0
     private var simulationJob: Job? = null
@@ -124,9 +123,12 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun loadSignalsForMap(bounds: dev.roadlogic.app.junctions.OsmMapBounds) {
+        val previous = latestSignalBounds
         latestSignalBounds = bounds
+        if (visibleSignalJob?.isActive == true && previous != null &&
+            dev.roadlogic.app.junctions.SignalTile.forBounds(previous) ==
+            dev.roadlogic.app.junctions.SignalTile.forBounds(bounds)) return
         visibleSignalJob?.cancel()
-        val requestId = ++visibleSignalRequestId
         visibleSignalJob = viewModelScope.launch {
             delay(500)
             try {
@@ -134,7 +136,7 @@ class AppViewModel(context: Context) : ViewModel() {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Map use and standard routing continue when Overpass is unavailable.
+                // Map use and standard routing continue when the map data service is unavailable.
             }
         }
     }

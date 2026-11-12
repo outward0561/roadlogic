@@ -21,6 +21,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | TfL incident parsing, freshness and route matching | Tested | Deterministic tests cover active/expired records, freshness, road IDs, GeoJSON proximity and closure matching; live API endpoint manually returned data |
 | TfL disruption route UI and closure-aware ranking | Implemented, unverified | Optional by default, limited to TfL-listed London roads; on-device rendering and live closure route scenario need validation |
 | Live traffic speeds and speed-based ETA | Not started | TfL disruptions contain no live speeds; another licensed source is required |
+| Map signal download/cache on Android | Implemented, unverified | Android parser and network/cache regression suite added; CI results pending. One bounded tile per request; public availability and phone rendering remain unverified. |
 | Camera and road-feature alerts | Not started | Phase 7 |
 | Offline maps and routing | Not started | Phase 8; neither is currently provided |
 | Saved places, search history, and offline search | Not started | Phase 8; search history is intentionally not stored by local Photon search |

@@ -4,6 +4,7 @@ import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -73,6 +74,7 @@ fun MapSurface(
     val currentViewportCallback by rememberUpdatedState(onViewportChanged)
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleGeneration by remember { mutableIntStateOf(0) }
+    var mapZoom by remember { mutableStateOf(11.0) }
     var centeredOnLocation by remember { mutableStateOf(false) }
 
     DisposableEffect(mapView, lifecycle) {
@@ -108,6 +110,7 @@ fun MapSurface(
                 true
             }
             readyMap.addOnCameraIdleListener {
+                mapZoom = readyMap.cameraPosition.zoom
                 val bounds = readyMap.projection.visibleRegion.latLngBounds
                 currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
             }
@@ -147,7 +150,7 @@ fun MapSurface(
             style.addLayer(org.maplibre.android.style.layers.SymbolLayer("roadlogic-signal-icons", "roadlogic-signals").withProperties(
                 org.maplibre.android.style.layers.PropertyFactory.iconImage("traffic-signal"),
                 org.maplibre.android.style.layers.PropertyFactory.iconSize(0.8f),
-                org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap(false),
+                org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap(true),
             ).apply { minZoom = 12f })
             style.addSource(GeoJsonSource(LOCATION_SOURCE))
             style.addLayer(CircleLayer("roadlogic-location-dot", LOCATION_SOURCE).withProperties(
@@ -175,7 +178,7 @@ fun MapSurface(
             if (destination != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(destination.longitude, destination.latitude)))
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
         }
-        if (location != null && (!centeredOnLocation || followNavigation)) {
+        if (map != null && styleGeneration > 0 && location != null && (!centeredOnLocation || followNavigation)) {
             val update = CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), if (followNavigation) 16.0 else 15.0)
             map?.animateCamera(update, if (followNavigation) 240 else 800)
             centeredOnLocation = true
@@ -200,17 +203,19 @@ fun MapSurface(
     Box(modifier) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
         Surface(
-            Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+            Modifier.align(Alignment.CenterEnd).padding(end = 12.dp).widthIn(max = 240.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
         ) {
             Text(
                 when {
-                    signals.isNotEmpty() -> "Mapped signals · not live"
+                    signalStatus != null && signalsLoading -> signalStatus
+                    signalStatus != null -> "$signalStatus · tap to retry"
                     signalsLoading -> "Loading mapped signals…"
-                    signalStatus != null -> "Signal data unavailable · $signalStatus · tap to retry"
-                    else -> "Mapped signals load by area"
+                    signals.isNotEmpty() && mapZoom < 12 -> "Mapped signals loaded · zoom in to see them"
+                    signals.isNotEmpty() -> "Mapped signals · not live"
+                    else -> "No mapped signals loaded in this area · tap to retry"
                 },
-                Modifier.padding(8.dp).then(if (signalStatus != null) Modifier.clickable(onClick = onRetrySignals) else Modifier),
+                Modifier.padding(8.dp).then(if (!signalsLoading) Modifier.clickable(onClick = onRetrySignals) else Modifier),
                 style = MaterialTheme.typography.labelSmall,
             )
         }

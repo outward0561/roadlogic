@@ -37,3 +37,11 @@ Map signal visibility correction: viewport changes now trigger debounced, bounde
 Signal display follow-up: avoid the premature default-camera query, use a smaller signal-node-only Overpass request with an identifying User-Agent, and surface loading or service errors on the map. Public Overpass live check returned capacity timeout/502 in this environment, so data download is not verified here.
 
 Signal timeout fix: map markers now use the OpenStreetMap API map endpoint for a cached 0.005° tile centered on the viewport. A live request for the Coventry tile from the supplied screenshot returned HTTP 200 and contained a traffic-signal node. This path does not depend on Overpass; route preference topology analysis still does.
+
+## Android signal-loading correction
+
+The map overlay now uses Android's pull parser instead of unsupported Apache SAX feature flags. Its cache and rate-limit budget are separate from Overpass route analysis. A blocked request waits asynchronously and then downloads automatically; moving to another tile cancels the obsolete HTTP call. Fresh and valid empty tiles are reused, corrupted caches are replaced, and stale data is retained for up to 30 days after download errors. HTTP Retry-After is respected and streamed downloads are capped at 8 MB.
+
+The public OSM map API still supplies one 0.005-degree tile around the map centre, not the full visible region or national coverage. Up to 12 downloaded tiles are retained in memory. Signals are OSM locations, not live phases. Zoom below 12 now explains why downloaded icons are hidden. Road labels no longer suppress signal icons. Public-service outages and incomplete OSM mapping remain possible.
+
+Android instrumented regression tests exercise the actual Android parser, HTTP response handling, cache persistence, expiry, cancellation, throttling, timeouts, 429 responses and payload limits using deterministic fixtures. Existing CI now runs these on an Android 10 emulator before uploading the APK. Validation results are pending the first CI run; no physical-phone validation is claimed.
