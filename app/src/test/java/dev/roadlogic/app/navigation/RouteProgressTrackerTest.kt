@@ -47,4 +47,25 @@ class RouteProgressTrackerTest {
         assertEquals(route.points.first(), tracker.pointAt(0.0))
         assertEquals(route.points.last(), tracker.pointAt(tracker.geometryLengthMetres))
     }
+    @Test fun poorGpsCannotAdvanceOrDeclareArrival() {
+        val tracker = RouteProgressTracker(route)
+        val initial = tracker.update(route.points.first(), 5f)
+        val noisy = tracker.update(route.points.last(), 200f)
+        assertEquals(initial.distanceRemainingMetres, noisy.distanceRemainingMetres, 0.01)
+        assertFalse(noisy.completed)
+        repeat(4) { assertFalse(tracker.update(Coordinates(52.49, -1.90), Float.NaN).offRoute) }
+    }
+
+    @Test fun leavingDestinationDoesNotKeepReportingArrival() {
+        val tracker = RouteProgressTracker(route)
+        assertTrue(tracker.update(route.points.last(), 5f).completed)
+        assertFalse(tracker.update(Coordinates(52.49, -1.90), 5f).completed)
+    }
+
+    @Test fun goodFixResumesProgressAfterGpsLoss() {
+        val tracker = RouteProgressTracker(route)
+        tracker.update(route.points.first(), 5f)
+        tracker.update(route.points.last(), 150f)
+        assertTrue(tracker.update(route.points.last(), 5f).completed)
+    }
 }

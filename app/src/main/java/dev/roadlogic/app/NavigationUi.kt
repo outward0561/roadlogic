@@ -86,8 +86,14 @@ fun RoutePanel(
     if (manualOrigin == null) Text("Start: current location")
     OutlinedButton(onClick = { model.searchForStart.value = true; model.updatePlaceSearchQuery("") }) { Text("Choose a different starting place") }
 
-    if (routing) Text("Calculating route…")
-    if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
+    if (currentLocation != null && (!currentLocation.accuracyMetres.isFinite() || currentLocation.accuracyMetres > 50f)) {
+        Text("GPS accuracy is low. Route progress is paused until the signal improves.", color = MaterialTheme.colorScheme.error)
+    }
+    if (routing) Text(if (navigationMode == NavigationMode.GPS) "Recalculating route…" else "Calculating route…")
+    if (error != null) {
+        Text(error!!, color = MaterialTheme.colorScheme.error)
+        if (route != null) OutlinedButton(onClick = { model.calculateRoute() }, enabled = !routing) { Text("Retry route calculation") }
+    }
     if (route == null) {
         Button(onClick = { model.calculateRoute() }, enabled = !routing) { Text("Calculate route") }
         return

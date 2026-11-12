@@ -97,8 +97,8 @@ class AppViewModel(context: Context) : ViewModel() {
                     mutableAdaptiveLaneGuidance.value = progress?.let {
                         calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
                     }
-                    if (progress?.offRoute == true && System.currentTimeMillis() - lastRecalculationMillis > 30_000) {
-                        lastRecalculationMillis = System.currentTimeMillis()
+                    if (progress?.offRoute == true && !mutableRouting.value && SystemClock.elapsedRealtime() - lastRecalculationMillis > 30_000) {
+                        lastRecalculationMillis = SystemClock.elapsedRealtime()
                         calculateRoute(fix.coordinates)
                     }
                 }
@@ -279,7 +279,7 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
             } catch (exception: Exception) {
-                if (exception !is kotlinx.coroutines.CancellationException) {
+                if (requestId == routeRequestId && exception !is kotlinx.coroutines.CancellationException) {
                     mutableRouteError.value = exception.message ?: "Could not calculate a route."
                 }
             } finally {

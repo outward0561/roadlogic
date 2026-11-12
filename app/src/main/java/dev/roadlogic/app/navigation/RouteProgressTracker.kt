@@ -51,8 +51,11 @@ class RouteProgressTracker(private val route: RoutePlan) {
 
     fun update(position: Coordinates, accuracyMetres: Float = 10f, nowMillis: Long = System.currentTimeMillis()): NavigationProgress {
         val nearest = nearestPosition(position)
+        val usableFix = accuracyMetres.isFinite() && accuracyMetres in 0f..50f
         val threshold = max(50.0, 2.0 * accuracyMetres.coerceAtLeast(0f))
-        if (nearest.distanceFromRouteMetres > threshold) distantFixes++ else {
+        if (!usableFix) {
+            distantFixes = 0
+        } else if (nearest.distanceFromRouteMetres > threshold) distantFixes++ else {
             distantFixes = 0
             alongMetres = max(alongMetres, nearest.distanceAlongMetres)
         }
@@ -77,7 +80,7 @@ class RouteProgressTracker(private val route: RoutePlan) {
             followingJunctionDistanceMetres = followingDistance,
             maneuverKey = next?.let { "${route.id}:${it.beginShapeIndex}:${it.type}" },
             offRoute = distantFixes >= 3,
-            completed = remaining < 15.0,
+            completed = usableFix && remaining < 15.0 && distanceMetres(position, route.points.last()) < 25.0,
         )
     }
 
