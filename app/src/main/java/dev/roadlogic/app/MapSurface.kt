@@ -29,6 +29,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.roadlogic.app.routing.RoutePlan
 import dev.roadlogic.app.junctions.OsmMapBounds
+import dev.roadlogic.app.junctions.contains
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -62,6 +63,7 @@ fun MapSurface(
     route: RoutePlan?,
     onViewportChanged: (OsmMapBounds) -> Unit = {},
     signalStatus: String? = null,
+    signalCoverage: OsmMapBounds? = null,
     signalsLoading: Boolean = false,
     onRetrySignals: () -> Unit = {},
     followNavigation: Boolean,
@@ -75,6 +77,7 @@ fun MapSurface(
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleGeneration by remember { mutableIntStateOf(0) }
     var mapZoom by remember { mutableStateOf(11.0) }
+    var visibleBounds by remember { mutableStateOf<OsmMapBounds?>(null) }
     var centeredOnLocation by remember { mutableStateOf(false) }
 
     DisposableEffect(mapView, lifecycle) {
@@ -112,7 +115,9 @@ fun MapSurface(
             readyMap.addOnCameraIdleListener {
                 mapZoom = readyMap.cameraPosition.zoom
                 val bounds = readyMap.projection.visibleRegion.latLngBounds
-                currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
+                val visible = OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast)
+                visibleBounds = visible
+                currentViewportCallback(visible)
             }
             map = readyMap
         }
@@ -200,6 +205,10 @@ fun MapSurface(
         }
     }
 
+    val visibleSignalCount = signals.count { point ->
+        visibleBounds?.let { point.latitude in it.south..it.north && point.longitude in it.west..it.east } ?: false
+    }
+    val fullCoverage = visibleBounds?.let { signalCoverage?.contains(it) } == true
     Box(modifier) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
         Surface(
@@ -212,8 +221,9 @@ fun MapSurface(
                     signalStatus != null -> "$signalStatus · tap to retry"
                     signalsLoading -> "Loading mapped signals…"
                     signals.isNotEmpty() && mapZoom < 12 -> "Mapped signals loaded · zoom in to see them"
-                    signals.isNotEmpty() -> "Mapped signals · not live"
-                    else -> "No mapped signals loaded in this area · tap to retry"
+                    signalCoverage != null && !fullCoverage -> "$visibleSignalCount mapped signals · partial area; zoom in or pan for more"
+                    visibleSignalCount > 0 -> "$visibleSignalCount mapped signal locations · not live"
+                    else -> if (fullCoverage) "No OSM signals mapped in this area" else "No mapped signals loaded here · tap to retry"
                 },
                 Modifier.padding(8.dp).then(if (!signalsLoading) Modifier.clickable(onClick = onRetrySignals) else Modifier),
                 style = MaterialTheme.typography.labelSmall,

@@ -44,6 +44,7 @@ class AppViewModel(context: Context) : ViewModel() {
     val mappedSignals = junctionRepository.signals
     val junctionDataLoading = junctionRepository.loading
     val junctionDataError = junctionRepository.error
+    val signalCoverage = junctionRepository.coverage
     private val junctionPrefs = context.getSharedPreferences("junction_preferences", Context.MODE_PRIVATE)
     val junctionSettings = MutableStateFlow(dev.roadlogic.app.junctions.JunctionSettings(junctionPrefs.getBoolean("enabled", true), junctionPrefs.getBoolean("roundabouts", true), junctionPrefs.getInt("extra", 5)))
     fun setJunctionSettings(value: dev.roadlogic.app.junctions.JunctionSettings) {
@@ -126,8 +127,8 @@ class AppViewModel(context: Context) : ViewModel() {
         val previous = latestSignalBounds
         latestSignalBounds = bounds
         if (visibleSignalJob?.isActive == true && previous != null &&
-            dev.roadlogic.app.junctions.SignalTile.forBounds(previous) ==
-            dev.roadlogic.app.junctions.SignalTile.forBounds(bounds)) return
+            dev.roadlogic.app.junctions.SignalArea.forBounds(previous) ==
+            dev.roadlogic.app.junctions.SignalArea.forBounds(bounds)) return
         visibleSignalJob?.cancel()
         visibleSignalJob = viewModelScope.launch {
             delay(500)

@@ -13,10 +13,11 @@ import kotlin.math.*
 
 /** Bounded development acquisition. Full way node membership prevents proximity-only counting. */
 class OsmJunctionRepository(context: Context) {
-    private val mapSignals = OsmSignalLoader(context)
+    private val mapSignals = OsmViewportSignalLoader(context)
     val signals = mapSignals.signals
     val loading = mapSignals.loading
     val error = mapSignals.error
+    val coverage = mapSignals.coverage
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
 

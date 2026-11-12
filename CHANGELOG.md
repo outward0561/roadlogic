@@ -59,3 +59,11 @@ The map overlay now uses Android's pull parser instead of unsupported Apache SAX
 The public OSM map API still supplies one 0.005-degree tile around the map centre, not the full visible region or national coverage. Up to 12 downloaded tiles are retained in memory. Signals are OSM locations, not live phases. Zoom below 12 now explains why downloaded icons are hidden. Road labels no longer suppress signal icons. Public-service outages and incomplete OSM mapping remain possible.
 
 Android instrumented regression tests exercise the actual Android parser, HTTP response handling, cache persistence, expiry, cancellation, throttling, timeouts, 429 responses and payload limits using deterministic fixtures. Existing CI now runs these on an Android 10 emulator before uploading the APK. Validation: GitHub Actions run [43279061794](https://github.com/outward0561/roadlogic/actions/runs/43279061794) passed the existing JVM unit suite, assembled the debug APK, and passed the 14-test signal regression suite on an Android 10 x86_64 emulator. The legacy SAX feature rejection was reproduced by a regression test; the replacement Android pull parser passed. The APK and test reports were uploaded. These tests use mocked HTTP responses and do not establish public-service uptime or physical-phone rendering. No physical-phone validation is claimed.
+
+## 0.1.1 — Visible-area signal coverage
+
+- Replaced centre-only map signal downloads with bounded visible-area, node-only queries and persistent caches.
+- Added visible counts and partial-coverage messaging; zooming out now requests additional coverage.
+- Retained the official small-tile fallback with a single official-hostname retry on DNS/connection failures.
+- Added Android and JVM regression tests plus an opt-in live Android HTTPS check.
+- Kept routing/junction scoring unchanged. No full offline navigation or live signal phase information is claimed.

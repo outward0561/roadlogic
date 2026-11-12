@@ -21,6 +21,7 @@ internal object OsmSignalParser {
                 XmlPullParser.END_DOCUMENT -> break
                 XmlPullParser.DOCDECL -> error("OSM response contains an unsupported document declaration")
                 XmlPullParser.START_TAG -> {
+                    require(parser.name != "remark") { "OSM query returned incomplete data; please retry later" }
                     if (parser.depth == 1) {
                         require(parser.name == "osm") { "Expected an OSM map response" }
                         rootSeen = true

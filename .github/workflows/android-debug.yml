@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      live_osm:
+        description: 'Run one real OSM area query from the Android emulator'
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -32,7 +37,16 @@ jobs:
           arch: x86_64
           target: default
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest
+          script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.liveOsm=${{ inputs.live_osm || 'false' }}
+      - name: Verify APK and summarise tests
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PYTEST'
+          import glob, xml.etree.ElementTree as ET
+          for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
+              roots = [ET.parse(p).getroot() for p in glob.glob(pattern, recursive=True)]
+              print(label, {k: sum(int(r.get(k, 0)) for r in roots) for k in ['tests', 'failures', 'errors', 'skipped']})
+          PYTEST
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

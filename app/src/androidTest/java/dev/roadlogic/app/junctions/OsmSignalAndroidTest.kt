@@ -220,4 +220,36 @@ class OsmSignalAndroidTest {
         assertFalse(file.exists())
         assertNull(subject.error.value)
     }
+    @Test fun dnsFailureUsesOfficialAliasOnce() = runBlocking {
+        val hosts = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val subject = loader(client {
+            hosts.add(it.url.host)
+            if (it.url.host == "api.openstreetmap.org") throw java.net.UnknownHostException("fixture")
+            response(it)
+        })
+        assertEquals(listOf(point), subject.load(bounds))
+        assertEquals(listOf("api.openstreetmap.org", "www.openstreetmap.org"), hosts.toList())
+        assertNull(subject.error.value)
+    }
+    @Test fun bothHostnamesUnavailableReportsDnsFailure() = runBlocking {
+        val calls = AtomicInteger()
+        val subject = loader(client { calls.incrementAndGet(); throw java.net.UnknownHostException("fixture") })
+        assertTrue(subject.load(bounds).isEmpty())
+        assertEquals(2, calls.get())
+        assertTrue(subject.error.value!!.contains("address lookup"))
+    }
+    @Test fun customMapProviderDoesNotLeakCoordinatesToOfficialAlias() = runBlocking {
+        prefs.edit().putString("mapEndpoint", "https://fixture.example/map").commit()
+        val calls = AtomicInteger()
+        val subject = loader(client { calls.incrementAndGet(); throw java.net.UnknownHostException("fixture") })
+        subject.load(bounds)
+        assertEquals(1, calls.get())
+    }
+    @Test fun httpRejectionDoesNotTriggerAliasRequest() = runBlocking {
+        val calls = AtomicInteger()
+        val subject = loader(client { calls.incrementAndGet(); response(it, "busy", 429) })
+        subject.load(bounds)
+        assertEquals(1, calls.get())
+    }
+
 }

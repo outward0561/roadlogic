@@ -10,24 +10,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
 import java.io.InterruptedIOException
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.floor
 
 internal data class SignalTile(val south: Double, val west: Double) {
@@ -52,6 +42,7 @@ internal class OsmSignalLoader(
     private val now: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
 ) {
+    private val http = OsmSignalHttpClient(client, now)
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
     private val mutex = Mutex()
@@ -90,7 +81,18 @@ internal class OsmSignalLoader(
                     .url("$endpoint?bbox=${tile.west},${tile.south},${tile.east},${tile.north}")
                     .header("User-Agent", "RoadLogic/0.1 (https://github.com/outward0561/roadlogic)")
                     .build()
-                val payload = download(request)
+                val payload = try {
+                    http.download(request)
+                } catch (failure: java.io.IOException) {
+                    currentCoroutineContext().ensureActive()
+                    val officialHost = request.url.host in setOf("api.openstreetmap.org", "www.openstreetmap.org")
+                    val canUseAlias = officialHost && request.url.isHttps && request.url.port == 443 &&
+                        request.url.encodedPath == "/api/0.6/map" &&
+                        (failure is java.net.UnknownHostException || failure is java.net.ConnectException)
+                    if (!canUseAlias) throw failure
+                    val alias = if (request.url.host == "api.openstreetmap.org") "www.openstreetmap.org" else "api.openstreetmap.org"
+                    http.download(request.newBuilder().url(request.url.newBuilder().host(alias).build()).build())
+                }
                 currentCoroutineContext().ensureActive()
                 val points = OsmSignalParser.parse(payload).filter(tile::contains)
                 currentCoroutineContext().ensureActive()
@@ -110,12 +112,12 @@ internal class OsmSignalLoader(
                 throw cancelled
             } catch (failure: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (failure is SignalHttpException && failure.retryAfterMillis != null) {
+                if (failure is OsmSignalHttpClient.HttpFailure && failure.retryAfterMillis != null) {
                     prefs.edit().putLong("nextMapQuery", now() + maxOf(REQUEST_INTERVAL_MS, failure.retryAfterMillis)).apply()
                 }
                 mutableError.value = when (failure) {
                     is InterruptedIOException -> "Map signal download timed out"
-                    is java.net.UnknownHostException -> "Cannot reach OpenStreetMap; check your connection"
+                    is java.net.UnknownHostException -> "OSM address lookup failed; try another connection or check VPN / Private DNS"
                     else -> failure.message ?: "Map signal download failed"
                 }
                 loaded.values.flatMap { it.second }.distinct()
@@ -144,52 +146,6 @@ internal class OsmSignalLoader(
         while (loaded.size > 12) loaded.remove(loaded.keys.first())
         mutableSignals.value = loaded.values.flatMap { it.second }.distinct()
     }
-
-    private suspend fun download(request: Request): ByteArray = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(e)
-            }
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val bytes = response.use {
-                        if (!it.isSuccessful) throw SignalHttpException(it.code, retryAfter(it.header("Retry-After")))
-                        val body = it.body ?: throw IOException("OpenStreetMap returned an empty response")
-                        if (body.contentLength() > MAX_BYTES) throw IOException("OpenStreetMap map tile is too large")
-                        body.byteStream().use { input ->
-                            val output = ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                if (!continuation.isActive) throw IOException("Cancelled")
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                if (output.size() + count > MAX_BYTES) throw IOException("OpenStreetMap map tile is too large")
-                                output.write(buffer, 0, count)
-                            }
-                            output.toByteArray()
-                        }
-                    }
-                    if (continuation.isActive) continuation.resume(bytes)
-                } catch (failure: Exception) {
-                    if (continuation.isActive) continuation.resumeWithException(failure)
-                }
-            }
-        })
-    }
-
-    private fun retryAfter(value: String?): Long? {
-        if (value == null) return null
-        val seconds = value.toLongOrNull()?.coerceIn(0, MAX_BACKOFF_MS / 1000)
-        return if (seconds != null) seconds * 1000 else runCatching {
-            (ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now())
-                .coerceIn(0, MAX_BACKOFF_MS)
-        }.getOrNull()
-    }
-
-    private class SignalHttpException(code: Int, val retryAfterMillis: Long?) :
-        IOException("OpenStreetMap returned HTTP $code")
 
     companion object {
         const val REQUEST_INTERVAL_MS = 60_000L
