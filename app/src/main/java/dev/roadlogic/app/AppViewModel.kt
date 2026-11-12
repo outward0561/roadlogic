@@ -16,6 +16,9 @@ import dev.roadlogic.app.routing.RouteScorer
 import dev.roadlogic.app.routing.RoutingEngine
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRoutingEngine
+import dev.roadlogic.app.search.DestinationSearchState
+import dev.roadlogic.app.search.GeocodingResult
+import dev.roadlogic.app.search.PhotonGeocodingProvider
 import dev.roadlogic.app.traffic.RoadIdentifierExtractor
 import dev.roadlogic.app.traffic.RouteTrafficMatcher
 import dev.roadlogic.app.traffic.RouteTrafficState
@@ -39,6 +42,9 @@ class AppViewModel(context: Context) : ViewModel() {
     private val settingsRepository = SettingsRepository(context)
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
     private val mutableDestination = MutableStateFlow<Coordinates?>(null)
+    private val mutableDestinationLabel = MutableStateFlow<String?>(null)
+    private val mutablePlaceSearchQuery = MutableStateFlow("")
+    private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(DestinationSearchState.Idle)
     private val mutableLocationAvailable = MutableStateFlow(true)
     private val mutableManualOrigin = MutableStateFlow<Coordinates?>(null)
     private val mutableRoutes = MutableStateFlow<RouteBundle?>(null)
@@ -53,11 +59,16 @@ class AppViewModel(context: Context) : ViewModel() {
     private val laneGuidanceController = AdaptiveLaneGuidanceController()
     private var tracker: RouteProgressTracker? = null
     private var routingJob: Job? = null
+    private var placeSearchJob: Job? = null
+    private var placeSearchRequestId = 0
     private var simulationJob: Job? = null
     private var lastRecalculationMillis = 0L
     private var routeRequestId = 0
 
     val destination = mutableDestination.asStateFlow()
+    val destinationLabel = mutableDestinationLabel.asStateFlow()
+    val placeSearchQuery = mutablePlaceSearchQuery.asStateFlow()
+    val placeSearchState = mutablePlaceSearchState.asStateFlow()
     val location = locationRepository.fix
     val locationAvailable = mutableLocationAvailable.asStateFlow()
     val manualOrigin = mutableManualOrigin.asStateFlow()
@@ -101,6 +112,7 @@ class AppViewModel(context: Context) : ViewModel() {
     }
     fun selectDestination(coordinates: Coordinates) {
         stopNavigation()
+        mutableDestinationLabel.value = null
         routingJob?.cancel()
         routeRequestId++
         mutableRouting.value = false
@@ -112,6 +124,7 @@ class AppViewModel(context: Context) : ViewModel() {
     }
     fun clearDestination() {
         stopNavigation()
+        mutableDestinationLabel.value = null
         routingJob?.cancel()
         routeRequestId++
         mutableRouting.value = false
@@ -119,6 +132,45 @@ class AppViewModel(context: Context) : ViewModel() {
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
         mutableRouteError.value = null
+    }
+
+    fun updatePlaceSearchQuery(query: String) {
+        mutablePlaceSearchQuery.value = query
+        placeSearchJob?.cancel()
+        val requestId = ++placeSearchRequestId
+        val normalized = query.trim()
+        if (normalized.length < PhotonGeocodingProvider.MIN_QUERY_LENGTH) {
+            mutablePlaceSearchState.value = DestinationSearchState.Idle
+            return
+        }
+        mutablePlaceSearchState.value = DestinationSearchState.Loading
+        placeSearchJob = viewModelScope.launch {
+            delay(350)
+            try {
+                val provider = PhotonGeocodingProvider(settings.value.photonServerUrl)
+                val places = provider.search(normalized)
+                if (requestId == placeSearchRequestId && normalized == mutablePlaceSearchQuery.value.trim()) {
+                    mutablePlaceSearchState.value = if (places.isEmpty()) DestinationSearchState.Empty else DestinationSearchState.Results(places)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestId == placeSearchRequestId) mutablePlaceSearchState.value = DestinationSearchState.Unavailable
+            }
+        }
+    }
+
+    fun retryPlaceSearch() {
+        val query = mutablePlaceSearchQuery.value
+        if (query.trim().length >= PhotonGeocodingProvider.MIN_QUERY_LENGTH) {
+            updatePlaceSearchQuery(query)
+        }
+    }
+
+    fun selectSearchResult(result: GeocodingResult) {
+        updatePlaceSearchQuery("")
+        selectDestination(result.coordinates)
+        mutableDestinationLabel.value = result.title
     }
     fun setManualOrigin(coordinates: Coordinates?) {
         stopNavigation()
@@ -296,6 +348,7 @@ class AppViewModel(context: Context) : ViewModel() {
         }
     }
     fun setRoutingServerUrl(value: String) = viewModelScope.launch { settingsRepository.setRoutingServerUrl(value) }
+    fun setPhotonServerUrl(value: String) = viewModelScope.launch { settingsRepository.setPhotonServerUrl(value) }
     fun setRoutingPreferences(value: RoutingPreferences) = viewModelScope.launch {
         settingsRepository.setRoutingPreferences(value)
         if (mutableDestination.value != null) calculateRouteWithPreferences(null, value)
@@ -338,6 +391,7 @@ class AppViewModel(context: Context) : ViewModel() {
         if (mutableNavigationMode.value != NavigationMode.GPS) locationRepository.stop()
         simulationJob?.cancel()
         routingJob?.cancel()
+        placeSearchJob?.cancel()
     }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {

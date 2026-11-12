@@ -23,6 +23,7 @@ data class AppSettings(
     val spokenInstructions: Boolean = false,
     val trafficEnabled: Boolean = false,
     val routingServerUrl: String = "http://10.0.2.2:8002",
+    val photonServerUrl: String = "http://10.0.2.2:2322",
     val routingPreferences: RoutingPreferences = RoutingPreferences(),
     val laneGuidancePreferences: LaneGuidancePreferences = LaneGuidancePreferences(),
 )
@@ -33,6 +34,7 @@ class SettingsRepository(private val context: Context) {
     private val spokenKey = booleanPreferencesKey("spoken_instructions")
     private val trafficEnabledKey = booleanPreferencesKey("traffic_enabled")
     private val routingServerKey = stringPreferencesKey("routing_server_url")
+    private val photonServerKey = stringPreferencesKey("photon_server_url")
     private val routingModeKey = stringPreferencesKey("routing_mode")
     private val avoidTollsKey = booleanPreferencesKey("avoid_tolls")
     private val avoidFerriesKey = booleanPreferencesKey("avoid_ferries")
@@ -55,6 +57,7 @@ class SettingsRepository(private val context: Context) {
             spokenInstructions = values[spokenKey] ?: false,
             trafficEnabled = values[trafficEnabledKey] ?: false,
             routingServerUrl = values[routingServerKey] ?: "http://10.0.2.2:8002",
+            photonServerUrl = values[photonServerKey] ?: "http://10.0.2.2:2322",
             routingPreferences = RoutingPreferences(
                 mode = values[routingModeKey]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.BALANCED,
                 avoidTolls = values[avoidTollsKey] ?: false,
@@ -94,6 +97,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setRoutingServerUrl(url: String) {
         context.settingsStore.edit { it[routingServerKey] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun setPhotonServerUrl(url: String) {
+        context.settingsStore.edit { it[photonServerKey] = url.trim().trimEnd('/') }
     }
 
     suspend fun setRoutingPreferences(preferences: RoutingPreferences) {

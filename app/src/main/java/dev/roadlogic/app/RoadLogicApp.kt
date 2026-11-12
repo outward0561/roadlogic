@@ -17,12 +17,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.roadlogic.app.routing.RoutingMode
+import dev.roadlogic.app.search.DestinationSearchState
 
 @Composable
 fun RoadLogicApp(
@@ -64,6 +67,9 @@ private fun MapScreen(
 ) {
     val fix by model.location.collectAsStateWithLifecycle()
     val destination by model.destination.collectAsStateWithLifecycle()
+    val destinationLabel by model.destinationLabel.collectAsStateWithLifecycle()
+    val placeSearchQuery by model.placeSearchQuery.collectAsStateWithLifecycle()
+    val placeSearchState by model.placeSearchState.collectAsStateWithLifecycle()
     val settings by model.settings.collectAsStateWithLifecycle()
     val locationAvailable by model.locationAvailable.collectAsStateWithLifecycle()
     val routeBundle by model.routes.collectAsStateWithLifecycle()
@@ -92,15 +98,56 @@ private fun MapScreen(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp),
             shape = RoundedCornerShape(10.dp),
         ) {
-            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (navigationProgress != null) NavigationBanner(navigationProgress!!, settings.units, adaptiveLaneGuidance)
-                    else {
-                        Text("RoadLogic", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Long-press the map to select a destination", style = MaterialTheme.typography.bodySmall)
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        if (navigationProgress != null) NavigationBanner(navigationProgress!!, settings.units, adaptiveLaneGuidance)
+                        else {
+                            Text("RoadLogic", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Search or select a destination on the map", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    OutlinedButton(onClick = onSettings) { Text("Settings") }
+                }
+                if (navigationProgress == null) {
+                    OutlinedTextField(
+                        value = placeSearchQuery,
+                        onValueChange = model::updatePlaceSearchQuery,
+                        label = { Text("Search places, addresses or postcodes") },
+                        placeholder = { Text("e.g. Coventry or B1 1BB") },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (placeSearchQuery.isNotEmpty()) {
+                                TextButton(onClick = { model.updatePlaceSearchQuery("") }) { Text("Clear") }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    when (val searchState = placeSearchState) {
+                        DestinationSearchState.Idle -> Unit
+                        DestinationSearchState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        DestinationSearchState.Empty -> Text("No places found. Try a different search.", style = MaterialTheme.typography.bodySmall)
+                        DestinationSearchState.Unavailable -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Search unavailable. Check the Photon server in Settings.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = model::retryPlaceSearch) { Text("Retry") }
+                        }
+                        is DestinationSearchState.Results -> Column(
+                            Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                        ) {
+                            searchState.places.forEach { result ->
+                                TextButton(
+                                    onClick = { model.selectSearchResult(result) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(result.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                                        result.subtitle?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                OutlinedButton(onClick = onSettings) { Text("Settings") }
             }
         }
 
@@ -120,7 +167,7 @@ private fun MapScreen(
 
                 if (destination != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Destination: ${destination!!.display()}", modifier = Modifier.weight(1f))
+                        Text("Destination: ${destinationLabel ?: destination!!.display()}", modifier = Modifier.weight(1f))
                         OutlinedButton(onClick = model::clearDestination) { Text("Clear") }
                     }
                 } else if (!enteringCoordinates) {
@@ -163,9 +210,11 @@ private fun MapScreen(
 private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     var routingServerDraft by rememberSaveable { mutableStateOf(settings.routingServerUrl) }
+    var photonServerDraft by rememberSaveable { mutableStateOf(settings.photonServerUrl) }
     var routingPreferencesDraft by remember(settings.routingPreferences) { mutableStateOf(settings.routingPreferences) }
     var laneGuidancePreferencesDraft by remember(settings.laneGuidancePreferences) { mutableStateOf(settings.laneGuidancePreferences) }
     LaunchedEffect(settings.routingServerUrl) { routingServerDraft = settings.routingServerUrl }
+    LaunchedEffect(settings.photonServerUrl) { photonServerDraft = settings.photonServerUrl }
     Scaffold(topBar = {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = onBack) { Text("Back") }
@@ -300,6 +349,16 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             )
             Button(onClick = { model.setRoutingServerUrl(routingServerDraft) }) { Text("Save routing server") }
             Text("Route requests send the start and destination coordinates to this server. The default works with an Android emulator and local Docker Valhalla.", style = MaterialTheme.typography.bodySmall)
+            Text("Photon place search server", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = photonServerDraft,
+                onValueChange = { photonServerDraft = it },
+                label = { Text("Photon URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(onClick = { model.setPhotonServerUrl(photonServerDraft) }) { Text("Save Photon server") }
+            Text("Default: http://10.0.2.2:2322 for the Android emulator. On a phone, use the host computer's reachable Wi-Fi address. Searches send the typed text to this server without GPS location bias. HTTP works in debug builds; use HTTPS for a release server.", style = MaterialTheme.typography.bodySmall)
             Text("The viewed map area is requested from OpenFreeMap. No account or analytics are required.", style = MaterialTheme.typography.bodySmall)
         }
     }

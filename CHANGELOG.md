@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — local Photon destination search
+
+- Added a configurable Photon geocoder provider, debounced UK place/address/postcode suggestions, result selection, and retryable unavailable state.
+- Persisted the Photon endpoint in DataStore; emulator default is `http://10.0.2.2:2322`.
+- Added a local setup script for Photon 1.3.0 and the official British Isles dataset, without sending GPS location bias.
+- Added parser and loopback HTTP tests for coordinate order, malformed features, endpoint parameters, minimum query length, request cancellation, and server failures.
+- Added setup, privacy, source, and feature-status documentation.
+
 ## Unreleased — London disruption reports
 
 - Added a replaceable `TrafficIncidentProvider` and an optional TfL Unified API implementation for TfL-listed London roads.

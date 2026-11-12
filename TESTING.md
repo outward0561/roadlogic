@@ -6,7 +6,7 @@ Run unit tests and build the debug APK with:
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The test suite covers coordinate validation, Valhalla polyline/JSON parsing, route progress, route scoring and diversity, reroute saving thresholds, adaptive lane timing, TfL record expiry and confidence, road-ID extraction, GeoJSON matching, and closure-aware route selection. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response based on OSM data. TfL tests use deterministic fixtures and do not require network access.
+The test suite covers coordinate validation, Valhalla polyline/JSON parsing, route progress, route scoring and diversity, reroute saving thresholds, adaptive lane timing, Photon GeoJSON parsing and HTTP request behavior, TfL record expiry and confidence, road-ID extraction, GeoJSON matching, and closure-aware route selection. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response based on OSM data. Photon HTTP tests use a local loopback fixture; TfL tests use deterministic fixtures and do not require network access.
 
 To include the live router integration test, start the service documented in [backend/valhalla/README.md](backend/valhalla/README.md), then set its URL:
 
@@ -14,6 +14,8 @@ To include the live router integration test, start the service documented in [ba
 ROADLOGIC_TEST_VALHALLA_URL=http://127.0.0.1:8002 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-On 11 November 2026, the full test suite passed: 34 tests, zero failures, zero skips. The live test confirmed the local Valhalla 3.9.1 service returned candidates for the Fastest, Balanced, Main Roads, and `auto_shorter` profiles. `assembleDebug` succeeded and produced `app/build/outputs/apk/debug/app-debug.apk` (86,462,989 bytes). A manual TfL API request returned active disruption data; it was not run as part of CI.
+On 11 November 2026, 34 tests passed with the live Valhalla 3.9.1 service configured; it returned candidates for Fastest, Balanced, Main Roads, and `auto_shorter`. The latest run on 12 November 2026 passed 42 tests with zero failures and one optional Valhalla live test skipped because no router URL was configured. `assembleDebug` succeeded and produced `app/build/outputs/apk/debug/app-debug.apk`. A manual TfL API request returned active disruption data; it was not run as part of CI.
+
+For a live Photon search check, start the local service using [backend/photon/README.md](backend/photon/README.md), then verify the health endpoint and search in the app. The current automated tests do not download the Photon database or claim that its result coverage has been validated.
 
 Map rendering, permission behaviour, GPS accuracy, lane diagram rendering, screen-off service behaviour, and the opt-in TfL route report UI still require a device or emulator check. No Android device is attached to this environment. TfL feed coverage is limited to its listed London roads and is not a speed feed. The adaptive tests use deterministic simulated speeds and are not real-world routing, traffic, or safety validation.

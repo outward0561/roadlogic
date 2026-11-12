@@ -4,10 +4,11 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | 34 tests passed, including the local Valhalla test; `assembleDebug` produced the current debug APK |
+| Android project and debug APK | Tested | Latest run: 42 tests, zero failures, one optional live Valhalla test skipped because no test router was configured; `assembleDebug` produced the APK |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
+| UK place, address, and postcode search through local Photon | Implemented, unverified | GeoJSON and HTTP provider tests pass; local database import and on-device selection still need validation |
 | Dark/light/system settings | Implemented, unverified | Persistence and UI check pending |
 | Valhalla HTTP routing and alternatives | Tested | Live Valhalla 3.9.1 test passed with Fastest, Balanced, Main Roads, and `auto_shorter` profiles |
 | Route display, GPS progress, and simulation UI | Implemented, unverified | APK builds; device UI check pending |
@@ -22,4 +23,4 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Live traffic speeds and speed-based ETA | Not started | TfL disruptions contain no live speeds; another licensed source is required |
 | Camera and road-feature alerts | Not started | Phase 7 |
 | Offline maps and routing | Not started | Phase 8; neither is currently provided |
-| Address search and saved places | Not started | Phase 8 |
+| Saved places, search history, and offline search | Not started | Phase 8; search history is intentionally not stored by local Photon search |

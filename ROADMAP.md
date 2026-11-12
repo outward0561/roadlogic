@@ -7,5 +7,5 @@
 5. In progress: speed smoothing, trend-aware decision-time estimates, complexity adjustments, stable preview/preparation/final states, settings, and deterministic tests are in place. Traffic forecasts, complete route-trace simulations, motorway split detection, and device testing remain.
 6. In progress: provider interface and opt-in TfL London disruption/closure feed, freshness and geometric matching, closure-aware route scoring, and UI are implemented. Parser/matcher/scorer tests pass. TfL has no live speed feed; other licensed speed sources, traffic-based ETA and detour proposals remain.
 7. Add OSM camera and traffic-calming imports and alerts.
-8. Add properly licensed offline packages, investigate on-device routing, and build local search and saved journeys.
+8. Local Photon place search is implemented with provider tests and a reproducible British Isles setup script; validate the imported database and on-device UI. Add properly licensed offline packages, investigate on-device routing, saved places, and optional search history.
 9. Complete accessibility, performance, privacy, release, and installation work. Assess Android Auto separately.

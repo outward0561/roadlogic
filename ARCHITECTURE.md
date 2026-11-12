@@ -10,6 +10,8 @@ The progress tracker projects fixes onto route geometry, estimates remaining dis
 
 `TrafficIncidentProvider` isolates incident feeds. The optional `TflTrafficProvider` discovers TfL-listed roads, fetches active disruptions, and caches responses briefly to avoid excess requests during off-route recovery. TfL records keep their source, update time, expiry, licence and freshness confidence. `RoadIdentifierExtractor` reads UK road IDs from Valhalla maneuver names. `RouteTrafficMatcher` requires a road-ID match and proximity to the route geometry before it displays an event; low-confidence matches are informational only. Confirmed closures affect candidate ranking, but incidents do not change baseline Valhalla ETAs. The feature is disabled by default and sends only road IDs to TfL.
 
-Other planned provider interfaces will keep speed traffic, restrictions, cameras, speed limits, road features, search, and lane connectivity independent of their data sources.
+`GeocodingProvider` isolates destination search. `PhotonGeocodingProvider` sends the typed query to the user-configured self-hosted Photon endpoint, requests English Great Britain results, and does not send GPS bias. Photon GeoJSON is parsed into validated app coordinates; selecting a result reuses the existing destination and route-planning flow. Search state is held in `AppViewModel` and is not persisted.
 
-Initial settings use DataStore, including the local routing endpoint. Room will be introduced when saved places or imported geospatial records require structured storage. Location uses Android `LocationManager`, without Play Services. Background service behaviour still needs device validation.
+Other planned provider interfaces will keep speed traffic, restrictions, cameras, speed limits, road features, and lane connectivity independent of their data sources.
+
+Initial settings use DataStore, including the local routing and Photon endpoints. Room will be introduced when saved places or imported geospatial records require structured storage. Location uses Android `LocationManager`, without Play Services. Background service behaviour still needs device validation.
