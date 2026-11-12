@@ -98,6 +98,7 @@ private fun MapScreen(
             location = simulatedFix ?: fix,
             destination = destination,
             route = routeBundle?.routes?.getOrNull(routeIndex),
+            onViewportChanged = model::loadSignalsForMap,
             followNavigation = navigationMode != NavigationMode.NONE,
             onDestinationSelected = model::selectDestination,
         )

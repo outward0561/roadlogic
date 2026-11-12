@@ -25,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.junctions.OsmMapBounds
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -56,6 +57,7 @@ fun MapSurface(
     location: LocationFix?,
     destination: Coordinates?,
     route: RoutePlan?,
+    onViewportChanged: (OsmMapBounds) -> Unit = {},
     followNavigation: Boolean,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
@@ -63,6 +65,7 @@ fun MapSurface(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapView = remember { MapView(context).apply { onCreate(null) } }
     val currentDestinationCallback by rememberUpdatedState(onDestinationSelected)
+    val currentViewportCallback by rememberUpdatedState(onViewportChanged)
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleGeneration by remember { mutableIntStateOf(0) }
     var centeredOnLocation by remember { mutableStateOf(false) }
@@ -99,7 +102,13 @@ fun MapSurface(
                 currentDestinationCallback(Coordinates(point.latitude, point.longitude))
                 true
             }
+            readyMap.addOnCameraIdleListener {
+                val bounds = readyMap.projection.visibleRegion.latLngBounds
+                currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
+            }
             map = readyMap
+            val bounds = readyMap.projection.visibleRegion.latLngBounds
+            currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
         }
     }
 
@@ -183,7 +192,7 @@ fun MapSurface(
             Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
         ) {
-            Text(if (signals.isEmpty()) "Long-press map" else "Mapped signals · not live", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
+            Text(if (signals.isEmpty()) "OSM signals load by map area" else "Mapped signals · not live", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
         }
     }
 }

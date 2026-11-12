@@ -18,6 +18,49 @@ class OsmJunctionRepository(context: Context) {
     val signals = mutableSignals.asStateFlow()
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
+
+    /** Loads visible signal markers without requiring a route. Requests stay bounded and cached. */
+    suspend fun loadVisibleSignals(visible: OsmMapBounds): List<dev.roadlogic.app.Coordinates> = withContext(Dispatchers.IO) {
+        val centerLat = (visible.south + visible.north) / 2.0
+        val centerLon = (visible.west + visible.east) / 2.0
+        val area = (visible.north - visible.south).coerceAtLeast(0.0) * (visible.east - visible.west).coerceAtLeast(0.0)
+        val scale = if (area > 0.03) kotlin.math.sqrt(0.03 / area) else 1.0
+        val halfLat = (visible.north - visible.south) * scale / 2.0
+        val halfLon = (visible.east - visible.west) * scale / 2.0
+        val south = floor((centerLat - halfLat) * 100.0) / 100.0
+        val west = floor((centerLon - halfLon) * 100.0) / 100.0
+        val north = ceil((centerLat + halfLat) * 100.0) / 100.0
+        val east = ceil((centerLon + halfLon) * 100.0) / 100.0
+        val bounds = "$south,$west,$north,$east"
+        val file = File(cache, bounds.hashCode().toString() + ".json")
+        if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 7 * 86_400_000L) {
+            if (System.currentTimeMillis() - prefs.getLong("lastQuery", 0L) >= 60_000L) {
+                prefs.edit().putLong("lastQuery", System.currentTimeMillis()).apply()
+                val query = "[out:json][timeout:20];way[highway]($bounds);(._;>;);out body;"
+                runCatching {
+                    val endpoint = prefs.getString("endpoint", "https://overpass-api.de/api/interpreter")!!
+                    client.newCall(Request.Builder().url(endpoint).post(FormBody.Builder().add("data", query).build()).build()).execute().use {
+                        check(it.isSuccessful)
+                        val payload = it.body!!.string()
+                        JsonParser.parseString(payload).asJsonObject.getAsJsonArray("elements") ?: error("Missing OSM elements")
+                        file.writeText(payload)
+                    }
+                }
+            }
+        }
+        if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 30 * 86_400_000L) return@withContext emptyList()
+        val elements = runCatching { JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("elements") }.getOrNull() ?: return@withContext emptyList()
+        val signals = elements.mapNotNull { element ->
+            runCatching {
+                val node = element.asJsonObject
+                if (node["type"].asString != "node" || node.getAsJsonObject("tags")?.get("highway")?.asString != "traffic_signals") return@runCatching null
+                val point = dev.roadlogic.app.Coordinates(node["lat"].asDouble, node["lon"].asDouble)
+                point.takeIf { it.latitude in south..north && it.longitude in west..east }
+            }.getOrNull()
+        }.distinct()
+        mutableSignals.value = signals
+        signals
+    }
     suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
         val points = routes.flatMap { it.points }
         val south = floor(points.minOf { it.latitude }*100)/100-0.01

@@ -71,6 +71,8 @@ class AppViewModel(context: Context) : ViewModel() {
     private var tracker: RouteProgressTracker? = null
     private var routingJob: Job? = null
     private var placeSearchJob: Job? = null
+    private var visibleSignalJob: Job? = null
+    private var visibleSignalRequestId = 0
     private var placeSearchRequestId = 0
     private var simulationJob: Job? = null
     private var lastRecalculationMillis = 0L
@@ -116,6 +118,21 @@ class AppViewModel(context: Context) : ViewModel() {
 
     fun startLocation() {
         mutableLocationAvailable.value = locationRepository.start()
+    }
+
+    fun loadSignalsForMap(bounds: dev.roadlogic.app.junctions.OsmMapBounds) {
+        visibleSignalJob?.cancel()
+        val requestId = ++visibleSignalRequestId
+        visibleSignalJob = viewModelScope.launch {
+            delay(500)
+            try {
+                junctionRepository.loadVisibleSignals(bounds)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Map use and standard routing continue when Overpass is unavailable.
+            }
+        }
     }
 
     fun stopLocation() = locationRepository.stop()
