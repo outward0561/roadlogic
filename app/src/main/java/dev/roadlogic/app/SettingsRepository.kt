@@ -22,7 +22,7 @@ data class AppSettings(
     val units: DistanceUnits = DistanceUnits.IMPERIAL,
     val spokenInstructions: Boolean = false,
     val trafficEnabled: Boolean = false,
-    val routingServerUrl: String = "http://10.0.2.2:8002",
+    val routingServerUrl: String = "https://valhalla1.openstreetmap.de",
     val photonServerUrl: String = "https://photon.komoot.io",
     val routingPreferences: RoutingPreferences = RoutingPreferences(),
     val laneGuidancePreferences: LaneGuidancePreferences = LaneGuidancePreferences(),
@@ -56,7 +56,7 @@ class SettingsRepository(private val context: Context) {
             units = values[unitsKey]?.let { runCatching { DistanceUnits.valueOf(it) }.getOrNull() } ?: DistanceUnits.IMPERIAL,
             spokenInstructions = values[spokenKey] ?: false,
             trafficEnabled = values[trafficEnabledKey] ?: false,
-            routingServerUrl = values[routingServerKey] ?: "http://10.0.2.2:8002",
+            routingServerUrl = values[routingServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://valhalla1.openstreetmap.de",
             photonServerUrl = values[photonServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://photon.komoot.io",
             routingPreferences = RoutingPreferences(
                 mode = values[routingModeKey]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.BALANCED,

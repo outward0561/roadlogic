@@ -37,7 +37,8 @@ class ValhallaRoutingEngine(
         alternatives: Int,
         preferences: RoutingPreferences,
     ): RouteBundle = withContext(Dispatchers.IO) {
-        val profiles = profiles(preferences)
+        val profiles = if (URI(baseUrl).host == "valhalla1.openstreetmap.de") listOf(RouteProfile.BALANCED) else profiles(preferences)
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val candidates = coroutineScope {
             profiles.map { profile ->
                 async {
@@ -45,13 +46,14 @@ class ValhallaRoutingEngine(
                         requestRoute(origin, destination, profile, alternatives.coerceIn(0, 1), preferences)
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
+                    } catch (failure: Exception) {
+                        failures.add(failure.message ?: "Network error")
                         null // A server may not support every alternate costing profile.
                     }
                 }
             }.awaitAll().filterNotNull().flatMap { it.routes }
         }
-        if (candidates.isEmpty()) throw IllegalStateException("Valhalla could not calculate a route with any supported profile")
+        if (candidates.isEmpty()) throw IllegalStateException("Routing failed: ${failures.firstOrNull() ?: "No route returned"}. Check internet access and the routing endpoint in Settings.")
         RouteBundle(candidates)
     }
 

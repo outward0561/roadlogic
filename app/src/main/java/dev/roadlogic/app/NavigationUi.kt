@@ -83,22 +83,8 @@ fun RoutePanel(
     } else if (currentLocation == null && !showStartEntry) {
         Text("Set a starting point to preview a route without GPS.")
     }
-    if (!showStartEntry) {
-        OutlinedButton(onClick = { showStartEntry = true }) { Text("Enter starting point") }
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(startLatitude, { startLatitude = it; invalidStart = false }, label = { Text("Start latitude") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(startLongitude, { startLongitude = it; invalidStart = false }, label = { Text("Start longitude") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-        if (invalidStart) Text("Enter a valid starting latitude and longitude.", color = MaterialTheme.colorScheme.error)
-        Button(onClick = {
-            val coordinates = Coordinates.parse(startLatitude, startLongitude)
-            if (coordinates == null) invalidStart = true else {
-                model.setManualOrigin(coordinates)
-                showStartEntry = false
-            }
-        }) { Text("Set starting point") }
-    }
+    if (manualOrigin == null) Text("Start: current location")
+    OutlinedButton(onClick = { model.searchForStart.value = true; model.updatePlaceSearchQuery("") }) { Text("Choose a different starting place") }
 
     if (routing) Text("Calculating route…")
     if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)

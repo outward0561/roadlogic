@@ -68,6 +68,7 @@ private fun MapScreen(
     val fix by model.location.collectAsStateWithLifecycle()
     val destination by model.destination.collectAsStateWithLifecycle()
     val destinationLabel by model.destinationLabel.collectAsStateWithLifecycle()
+    val searchForStart by model.searchForStart.collectAsStateWithLifecycle()
     val placeSearchQuery by model.placeSearchQuery.collectAsStateWithLifecycle()
     val placeSearchState by model.placeSearchState.collectAsStateWithLifecycle()
     val settings by model.settings.collectAsStateWithLifecycle()
@@ -110,10 +111,11 @@ private fun MapScreen(
                     OutlinedButton(onClick = onSettings) { Text("Settings") }
                 }
                 if (navigationProgress == null) {
+                    if (searchForStart) TextButton(onClick = { model.searchForStart.value = false; model.updatePlaceSearchQuery("") }) { Text("Back to destination search") }
                     OutlinedTextField(
                         value = placeSearchQuery,
                         onValueChange = model::updatePlaceSearchQuery,
-                        label = { Text("Search places, addresses or postcodes") },
+                        label = { Text(if (searchForStart) "Search starting place" else "Search destination") },
                         placeholder = { Text("e.g. Coventry or B1 1BB") },
                         singleLine = true,
                         trailingIcon = {
@@ -349,7 +351,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(onClick = { model.setRoutingServerUrl(routingServerDraft) }) { Text("Save routing server") }
-            Text("Route requests send the start and destination coordinates to this server. The default works with an Android emulator and local Docker Valhalla.", style = MaterialTheme.typography.bodySmall)
+            Text("Route requests send the start and destination coordinates to this server. The default uses the public FOSSGIS Valhalla demo for light personal testing; availability is not guaranteed.", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = geoapifyKey, onValueChange = { geoapifyKey = it }, label = { Text("Optional Geoapify API key") }, modifier = Modifier.fillMaxWidth())
             Button(onClick = { model.setGeoapifyKey(geoapifyKey) }) { Text("Save Geoapify key") }
             Text("Photon place search server", style = MaterialTheme.typography.titleMedium)

@@ -44,6 +44,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val settingsRepository = SettingsRepository(context)
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
     private val mutableDestination = MutableStateFlow<Coordinates?>(null)
+    val searchForStart = MutableStateFlow(false)
     private val mutableDestinationLabel = MutableStateFlow<String?>(null)
     private val mutablePlaceSearchQuery = MutableStateFlow("")
     private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces))
@@ -89,6 +90,7 @@ class AppViewModel(context: Context) : ViewModel() {
     init {
         viewModelScope.launch {
             location.collect { fix ->
+                if (fix != null && mutableDestination.value != null && mutableManualOrigin.value == null && mutableRoutes.value == null && !mutableRouting.value && mutableRouteError.value == null) calculateRoute(fix.coordinates)
                 if (fix != null && mutableNavigationMode.value == NavigationMode.GPS) {
                     val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
                     mutableNavigationProgress.value = progress
@@ -175,8 +177,13 @@ class AppViewModel(context: Context) : ViewModel() {
         recentPlaces = (listOf(result) + recentPlaces).distinctBy { it.coordinates }.take(10)
         searchPreferences.edit().putString("recent", com.google.gson.Gson().toJson(recentPlaces)).apply()
         updatePlaceSearchQuery("")
-        selectDestination(result.coordinates)
-        mutableDestinationLabel.value = result.title
+        if (searchForStart.value) {
+            searchForStart.value = false
+            setManualOrigin(result.coordinates)
+        } else {
+            selectDestination(result.coordinates)
+            mutableDestinationLabel.value = result.title
+        }
     }
     fun setManualOrigin(coordinates: Coordinates?) {
         stopNavigation()
@@ -186,7 +193,7 @@ class AppViewModel(context: Context) : ViewModel() {
         mutableManualOrigin.value = coordinates
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
-        if (coordinates != null && mutableDestination.value != null) calculateRoute()
+        if (mutableDestination.value != null) calculateRoute()
     }
     fun selectRoute(index: Int) {
         if (mutableNavigationMode.value == NavigationMode.NONE && index in (mutableRoutes.value?.routes?.indices ?: IntRange.EMPTY)) {
