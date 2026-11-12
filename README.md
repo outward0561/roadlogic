@@ -33,3 +33,7 @@ Routing correction: GPS is the default starting point; a late GPS fix triggers r
 ## Map signal coverage
 
 Version 0.1.1 loads mapped traffic-signal locations across a bounded visible area before routing. Pan or zoom to load more; very wide views and service fallbacks are labelled partial. UK coverage uses a free regional OSM service, with no API key or user-hosted server. Queries reveal the viewed map area to the provider; see DATA_SOURCES.md. Markers show mapped locations, not live red/amber/green states.
+
+Recently loaded signal locations are saved in private app storage and restored after a restart, then refreshed from OSM when needed. Saved signal locations expire after 30 days.
+
+Startup restoration of saved signal markers is included in app version 0.1.2.

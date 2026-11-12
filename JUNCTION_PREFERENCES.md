@@ -30,4 +30,6 @@ Android instrumented regression tests exercise the actual Android parser, HTTP r
 
 Map markers now come from bounded, signal-only Overpass queries covering the visible region, rather than one centre tile. Queries round outward to 0.01° cells and cap each axis at 0.08°. The UI counts visible signal locations and explains partial coverage at wide zooms. Zoom changes at the same centre trigger a new area request. Overlapping cached responses are deduplicated by coordinates for display; these counts are not used as junction-scoring counts.
 
+The latest eight loaded areas and their validated coordinates and coverage are saved in a size-limited atomic file inside private app storage. They restore as the app starts, before its next network request, and expire after 30 days. This preserves visible signal markers on relaunch and during temporary network outages; clearing app data removes the saved snapshot.
+
 The prior official OSM tile loader is retained as a labelled limited fallback. Provider details and privacy are in DATA_SOURCES.md. Overpass error remarks, even in HTTP 200 responses, are rejected rather than cached as empty successful areas. Cancellation, Retry-After, expiry and bounded memory/download sizes apply to both paths. The Valhalla route selection algorithm is unchanged.

@@ -68,4 +68,10 @@ Android instrumented regression tests exercise the actual Android parser, HTTP r
 - Added Android and JVM regression tests plus an opt-in live Android HTTPS check.
 - Kept routing/junction scoring unchanged. No full offline navigation or live signal phase information is claimed.
 
+## 0.1.2 — Restore signal markers on startup
+
+- Persist the latest bounded map signal locations and coverage in private app storage.
+- Restore saved markers asynchronously during startup, before a new viewport request; cached locations remain available offline for up to 30 days.
+- Use an atomic, size-limited snapshot and ignore invalid or expired saved data safely.
+
 Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlogic/actions/runs/43283470067) passed 28 Android tests including the opt-in live HTTPS area download, and 56 JVM tests with one optional live-router skip. Debug APK uploaded; no physical-device test claimed.

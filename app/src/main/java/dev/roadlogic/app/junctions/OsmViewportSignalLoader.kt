@@ -3,6 +3,7 @@ package dev.roadlogic.app.junctions
 import android.content.Context
 import android.util.AtomicFile
 import dev.roadlogic.app.Coordinates
+import com.google.gson.Gson
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,9 +35,57 @@ internal class OsmViewportSignalLoader(
     val error = mutableError.asStateFlow()
     private val mutableCoverage = MutableStateFlow<OsmMapBounds?>(null)
     val coverage = mutableCoverage.asStateFlow()
-    private val remembered = linkedMapOf<String, Pair<Long, List<Coordinates>>>()
+    private data class SavedArea(
+        val key: String,
+        val timestampMillis: Long,
+        val bounds: OsmMapBounds,
+        val signals: List<Coordinates>,
+    )
+    private data class SavedSnapshot(val areas: List<SavedArea>)
+    private data class RememberedArea(val timestampMillis: Long, val bounds: OsmMapBounds, val signals: List<Coordinates>)
+    private val snapshotFile = File(cache, "visible-signals-v1.json")
+    private val restoreMutex = Mutex()
+    private var restored = false
+    private val remembered = linkedMapOf<String, RememberedArea>()
+
+    /** Restore the last map's markers before fetching a new viewport. */
+    suspend fun restoreSavedSignals() = withContext(Dispatchers.IO) {
+        restoreMutex.withLock {
+            if (restored) return@withLock
+            try {
+                if (snapshotFile.exists() && snapshotFile.length() <= MAX_SNAPSHOT_BYTES) {
+                    val snapshot = AtomicFile(snapshotFile).openRead().use {
+                        Gson().fromJson(it.reader(Charsets.UTF_8), SavedSnapshot::class.java)
+                    }
+                    snapshot?.areas.orEmpty().takeLast(MAX_REMEMBERED_AREAS).forEach { saved ->
+                        val age = (now() - saved.timestampMillis).coerceAtLeast(0)
+                        if (age <= OsmSignalLoader.MAX_CACHE_MS && saved.signals.size <= MAX_SIGNALS_PER_AREA) {
+                            val valid = saved.signals.mapNotNull { point ->
+                                runCatching { Coordinates(point.latitude, point.longitude) }.getOrNull()
+                            }.filter { point ->
+                                point.latitude in saved.bounds.south..saved.bounds.north &&
+                                    point.longitude in saved.bounds.west..saved.bounds.east
+                            }.distinct()
+                            remembered[saved.key] = RememberedArea(saved.timestampMillis, saved.bounds, valid)
+                        }
+                    }
+                    val latest = remembered.values.lastOrNull()
+                    mutableSignals.value = remembered.values.flatMap { it.signals }.distinct()
+                    mutableCoverage.value = latest?.bounds
+                }
+            } catch (_: Exception) {
+                // A damaged snapshot must never prevent normal map use or fresh downloads.
+                remembered.clear()
+                mutableSignals.value = emptyList()
+                mutableCoverage.value = null
+            } finally {
+                restored = true
+            }
+        }
+    }
 
     suspend fun load(visible: OsmMapBounds): List<Coordinates> = withContext(Dispatchers.IO) {
+        restoreSavedSignals()
         mutex.withLock {
             val area = SignalArea.forBounds(visible)
             val endpoint = prefs.getString("signalAreaEndpoint", null) ?: area.defaultEndpoint
@@ -111,8 +160,7 @@ internal class OsmViewportSignalLoader(
                 if (fallback.isNotEmpty()) {
                     val tile = SignalTile.forBounds(visible)
                     // This remains explicitly partial and never populates the area cache.
-                    mutableSignals.value = (mutableSignals.value + fallback).distinct()
-                    mutableCoverage.value = OsmMapBounds(tile.south, tile.west, tile.north, tile.east)
+                    publish("tile:${tile.south},${tile.west}", OsmMapBounds(tile.south, tile.west, tile.north, tile.east), fallback, now())
                     mutableError.value = "Limited signal coverage; wider-area service unavailable"
                 } else mutableError.value = tileLoader.error.value ?: "$reason; no signals in the fallback tile"
                 fallback
@@ -126,12 +174,37 @@ internal class OsmViewportSignalLoader(
         return runCatching { AtomicFile(file).openRead().use { OsmSignalParser.parse(it.readBytes()) } }.getOrNull()
     }
     private fun publish(key: String, bounds: OsmMapBounds, points: List<Coordinates>, timestamp: Long) {
-        remembered.entries.removeAll { now() - it.value.first > OsmSignalLoader.MAX_CACHE_MS }
+        remembered.entries.removeAll { now() - it.value.timestampMillis > OsmSignalLoader.MAX_CACHE_MS }
         remembered.remove(key)
-        remembered[key] = timestamp to points
-        while (remembered.size > 8) remembered.remove(remembered.keys.first())
-        mutableSignals.value = remembered.values.flatMap { it.second }.distinct()
+        remembered[key] = RememberedArea(timestamp, bounds, points.take(MAX_SIGNALS_PER_AREA))
+        while (remembered.size > MAX_REMEMBERED_AREAS) remembered.remove(remembered.keys.first())
+        mutableSignals.value = remembered.values.flatMap { it.signals }.distinct()
         mutableCoverage.value = bounds
+        persistSnapshot()
     }
-    companion object { const val INTERVAL_MS = 15_000L }
+
+    private fun persistSnapshot() {
+        runCatching {
+            val entries = remembered.map { (key, area) ->
+                SavedArea(key, area.timestampMillis, area.bounds, area.signals)
+            }
+            val bytes = Gson().toJson(SavedSnapshot(entries)).toByteArray(Charsets.UTF_8)
+            if (bytes.size > MAX_SNAPSHOT_BYTES) return
+            val atomic = AtomicFile(snapshotFile)
+            val output = atomic.startWrite()
+            try {
+                output.write(bytes)
+                atomic.finishWrite(output)
+            } catch (failure: Exception) {
+                atomic.failWrite(output)
+                throw failure
+            }
+        }
+    }
+    companion object {
+        const val INTERVAL_MS = 15_000L
+        private const val MAX_REMEMBERED_AREAS = 8
+        private const val MAX_SIGNALS_PER_AREA = 4000
+        private const val MAX_SNAPSHOT_BYTES = 8_000_000
+    }
 }

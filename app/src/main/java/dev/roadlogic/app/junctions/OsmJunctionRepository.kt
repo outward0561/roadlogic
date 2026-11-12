@@ -21,6 +21,8 @@ class OsmJunctionRepository(context: Context) {
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
 
+    suspend fun restoreSavedSignals() = mapSignals.restoreSavedSignals()
+
     suspend fun loadVisibleSignals(visible: OsmMapBounds) = mapSignals.load(visible)
 
     suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {

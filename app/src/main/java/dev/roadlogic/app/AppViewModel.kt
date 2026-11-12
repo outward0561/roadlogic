@@ -102,6 +102,9 @@ class AppViewModel(context: Context) : ViewModel() {
 
     init {
         viewModelScope.launch {
+            junctionRepository.restoreSavedSignals()
+        }
+        viewModelScope.launch {
             location.collect { fix ->
                 if (fix != null && mutableDestination.value != null && mutableManualOrigin.value == null && mutableRoutes.value == null && !mutableRouting.value && mutableRouteError.value == null) calculateRoute(fix.coordinates)
                 if (fix != null && mutableNavigationMode.value == NavigationMode.GPS) {
