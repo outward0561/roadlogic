@@ -1,5 +1,8 @@
 package dev.roadlogic.app
 
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +86,8 @@ private fun MapScreen(
     var longitude by rememberSaveable { mutableStateOf("") }
     var invalidCoordinates by remember { mutableStateOf(false) }
     var enteringCoordinates by rememberSaveable { mutableStateOf(false) }
+    var panelsCollapsed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(searchForStart) { if (searchForStart) panelsCollapsed = false }
 
     Box(Modifier.fillMaxSize()) {
         MapSurface(
@@ -100,6 +105,7 @@ private fun MapScreen(
             shape = RoundedCornerShape(10.dp),
         ) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PanelHandle(panelsCollapsed) { panelsCollapsed = it }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         if (navigationProgress != null) NavigationBanner(navigationProgress!!, settings.units, adaptiveLaneGuidance)
@@ -110,7 +116,7 @@ private fun MapScreen(
                     }
                     OutlinedButton(onClick = onSettings) { Text("Settings") }
                 }
-                if (navigationProgress == null) {
+                if (!panelsCollapsed && navigationProgress == null) {
                     if (searchForStart) TextButton(onClick = { model.searchForStart.value = false; model.updatePlaceSearchQuery("") }) { Text("Back to destination search") }
                     OutlinedTextField(
                         value = placeSearchQuery,
@@ -157,6 +163,15 @@ private fun MapScreen(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
             shape = RoundedCornerShape(10.dp),
         ) {
+            Column(Modifier.fillMaxWidth()) {
+                PanelHandle(panelsCollapsed) { panelsCollapsed = it }
+                if (panelsCollapsed) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        val preview = routeBundle?.routes?.getOrNull(routeIndex)
+                        Text(preview?.let { "${formatDistance(it.distanceMetres, settings.units)} · ${formatDuration(it.durationSeconds)}" } ?: "Route details", style = MaterialTheme.typography.titleMedium)
+                        Text("Swipe up for route details", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!hasLocationPermission) {
                     Text("Location is off. You can still choose a destination on the map.")
@@ -204,8 +219,27 @@ private fun MapScreen(
                 if (destination != null) RoutePanel(model, fix, settings.units, startGpsNavigation, stopGuidance)
                 Text("Map © OpenStreetMap contributors · OpenFreeMap", style = MaterialTheme.typography.labelSmall)
             }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun PanelHandle(collapsed: Boolean, onCollapsed: (Boolean) -> Unit) {
+    var dragDistance by remember { mutableStateOf(0f) }
+    TextButton(
+        onClick = { onCollapsed(!collapsed) },
+        modifier = Modifier.fillMaxWidth().draggable(
+            orientation = Orientation.Vertical,
+            state = rememberDraggableState { dragDistance += it },
+            onDragStarted = { dragDistance = 0f },
+            onDragStopped = {
+                if (dragDistance > 30f) onCollapsed(true)
+                else if (dragDistance < -30f) onCollapsed(false)
+            },
+        ),
+    ) { Text(if (collapsed) "━━  Show panels" else "━━  Swipe down to view map") }
 }
 
 @Composable

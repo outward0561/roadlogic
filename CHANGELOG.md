@@ -37,3 +37,5 @@
 - Added a location foreground service and persistent navigation notification for screen-off guidance.
 
 Routing correction: GPS is the default starting point; a late GPS fix triggers route calculation after destination selection. Alternative starting places use the existing place search. The default routing endpoint is now https://valhalla1.openstreetmap.de; saved emulator-local defaults are migrated. This public FOSSGIS demo receives route coordinates, has no availability guarantee, and is restricted to one costing request per calculation in RoadLogic. Custom endpoints retain multi-profile routing. The reported Coventry journey returned HTTP 200 and its OSM-derived response is covered by a parser regression fixture. Phone UI validation remains pending.
+
+Route preview panels: swipe down on either panel handle to collapse search and route details into compact headers; swipe up or tap Show panels to restore. State survives activity recreation. Navigation instructions remain visible. Debug build and unit tests pass; touch/scroll interaction needs device validation.
