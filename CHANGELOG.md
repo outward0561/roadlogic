@@ -1,11 +1,20 @@
 # Changelog
 
+## Unreleased — London disruption reports
+
+- Added a replaceable `TrafficIncidentProvider` and an optional TfL Unified API implementation for TfL-listed London roads.
+- Added source timestamps, freshness confidence, expiry, Open Government Licence metadata, short-lived caching, and GeoJSON route matching that requires both road IDs and geometry.
+- Added an opt-in setting and privacy explanation; TfL receives route road IDs only. Route reports render in route details.
+- Confirmed, sufficiently close closure reports exclude affected routes when a closure-free candidate is available. When all candidates have confirmed closures, the route remains flagged and receives a ranking penalty.
+- Kept route durations as baseline Valhalla estimates because the TfL feed does not provide live speeds.
+- Added parser, expiry, road-ID, geometry matching, and closure-scoring tests.
+
 ## Unreleased — Routing and lane guidance work
 
 - Added parallel Valhalla candidate requests for Fastest, Balanced, Main Roads, Shortest, and Custom profiles.
 - Added route-level highway/toll/ferry metadata, geometric duplicate filtering, routing-mode scoring, configurable local preferences, and route selection explanations.
 - Added tests for time allowances, distance ranking, major-road preference, toll avoidance, geometry overlap, and reroute savings thresholds.
-- Kept live traffic and traffic-triggered rerouting explicitly pending; route predictions remain baseline Valhalla estimates.
+- Kept live-speed traffic and traffic-triggered rerouting pending; route predictions remain baseline Valhalla estimates.
 - Added Valhalla lane metadata parsing, confidence classification, and a lane diagram in the navigation banner; real mapped-lane and device rendering checks remain pending.
 - Added GPS speed smoothing, acceleration-aware decision timing, configurable lane preparation, stable preview/preparation/final states, and nine deterministic adaptive timing tests.
 

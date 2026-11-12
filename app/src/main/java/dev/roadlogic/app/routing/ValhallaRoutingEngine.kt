@@ -166,6 +166,7 @@ object ValhallaRouteParser {
                 distanceMetres = maneuver.requireDouble("length") * 1_000.0,
                 roundaboutExitNumber = maneuver.get("roundabout_exit_count")?.takeUnless { it.isJsonNull }?.asInt?.takeIf { it > 0 },
                 laneGuidance = parseLaneGuidance(maneuver),
+                streetNames = maneuver.getAsJsonArray("street_names")?.mapNotNull { it.takeUnless { name -> name.isJsonNull }?.asString } ?: emptyList(),
             )
         } ?: emptyList()
         return RoutePlan(

@@ -21,6 +21,7 @@ data class AppSettings(
     val theme: MapTheme = MapTheme.DARK,
     val units: DistanceUnits = DistanceUnits.IMPERIAL,
     val spokenInstructions: Boolean = false,
+    val trafficEnabled: Boolean = false,
     val routingServerUrl: String = "http://10.0.2.2:8002",
     val routingPreferences: RoutingPreferences = RoutingPreferences(),
     val laneGuidancePreferences: LaneGuidancePreferences = LaneGuidancePreferences(),
@@ -30,6 +31,7 @@ class SettingsRepository(private val context: Context) {
     private val themeKey = stringPreferencesKey("theme")
     private val unitsKey = stringPreferencesKey("units")
     private val spokenKey = booleanPreferencesKey("spoken_instructions")
+    private val trafficEnabledKey = booleanPreferencesKey("traffic_enabled")
     private val routingServerKey = stringPreferencesKey("routing_server_url")
     private val routingModeKey = stringPreferencesKey("routing_mode")
     private val avoidTollsKey = booleanPreferencesKey("avoid_tolls")
@@ -51,6 +53,7 @@ class SettingsRepository(private val context: Context) {
             theme = values[themeKey]?.let { runCatching { MapTheme.valueOf(it) }.getOrNull() } ?: MapTheme.DARK,
             units = values[unitsKey]?.let { runCatching { DistanceUnits.valueOf(it) }.getOrNull() } ?: DistanceUnits.IMPERIAL,
             spokenInstructions = values[spokenKey] ?: false,
+            trafficEnabled = values[trafficEnabledKey] ?: false,
             routingServerUrl = values[routingServerKey] ?: "http://10.0.2.2:8002",
             routingPreferences = RoutingPreferences(
                 mode = values[routingModeKey]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.BALANCED,
@@ -83,6 +86,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSpokenInstructions(enabled: Boolean) {
         context.settingsStore.edit { it[spokenKey] = enabled }
+    }
+
+    suspend fun setTrafficEnabled(enabled: Boolean) {
+        context.settingsStore.edit { it[trafficEnabledKey] = enabled }
     }
 
     suspend fun setRoutingServerUrl(url: String) {

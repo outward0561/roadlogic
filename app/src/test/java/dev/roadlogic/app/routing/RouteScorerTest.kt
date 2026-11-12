@@ -68,6 +68,26 @@ class RouteScorerTest {
         assertFalse(ReroutePolicy.isUseful(Double.NaN, 600.0, 4.0))
     }
 
+    @Test fun confirmedClosureIsExcludedWhenAClosureFreeCandidateExists() {
+        val closed = route("closed", 500.0, 800.0, RouteProfile.FASTEST, offset = 0.0).copy(hasConfirmedClosure = true)
+        val open = route("open", 700.0, 1_000.0, RouteProfile.BALANCED, offset = 0.02)
+
+        val ranked = RouteScorer.rank(listOf(closed, open), RoutingPreferences(mode = RoutingMode.FASTEST))
+
+        assertEquals(listOf("open"), ranked.map { it.id })
+        assertEquals(700.0, ranked.single().cost!!.predictedTimeSeconds, 0.0)
+    }
+
+    @Test fun retainsAndFlagsRouteWhenEveryReturnedCandidateHasAClosure() {
+        val closed = route("closed", 500.0, 800.0, RouteProfile.FASTEST, offset = 0.0).copy(hasConfirmedClosure = true)
+
+        val ranked = RouteScorer.rank(listOf(closed), RoutingPreferences(mode = RoutingMode.FASTEST))
+
+        assertEquals("closed", ranked.single().id)
+        assertTrue(ranked.single().selectionReason.contains("no closure-free candidate"))
+        assertEquals(500.0, ranked.single().cost!!.predictedTimeSeconds, 0.0)
+    }
+
     private fun route(
         id: String,
         time: Double,

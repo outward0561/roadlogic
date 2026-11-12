@@ -10,6 +10,7 @@ data class RouteManeuver(
     val distanceMetres: Double,
     val roundaboutExitNumber: Int?,
     val laneGuidance: ManeuverLaneGuidance? = null,
+    val streetNames: List<String> = emptyList(),
 ) {
     val isRoundabout: Boolean get() = type == 26
 }
@@ -51,6 +52,7 @@ data class RoutePlan(
     val hasHighway: Boolean = false,
     val hasToll: Boolean = false,
     val hasFerry: Boolean = false,
+    val hasConfirmedClosure: Boolean = false,
     val routerCost: Double? = null,
     val selectionReason: String = "",
     val cost: RouteCost? = null,

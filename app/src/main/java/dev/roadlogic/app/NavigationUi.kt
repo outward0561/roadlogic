@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,9 +21,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,11 +42,15 @@ import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneWarningStage
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 import dev.roadlogic.app.routing.RouteManeuver
+import dev.roadlogic.app.traffic.MatchedTrafficIncident
+import dev.roadlogic.app.traffic.RouteTrafficState
+import dev.roadlogic.app.traffic.TrafficDataConfidence
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun RoutePanel(
@@ -60,6 +67,7 @@ fun RoutePanel(
     val error by model.routeError.collectAsStateWithLifecycle()
     val navigationMode by model.navigationMode.collectAsStateWithLifecycle()
     val progress by model.navigationProgress.collectAsStateWithLifecycle()
+    val routeTraffic by model.routeTrafficState.collectAsStateWithLifecycle()
     var showStartEntry by rememberSaveable { mutableStateOf(false) }
     var startLatitude by rememberSaveable { mutableStateOf("") }
     var startLongitude by rememberSaveable { mutableStateOf("") }
@@ -104,6 +112,7 @@ fun RoutePanel(
         Text(route.selectionReason, style = MaterialTheme.typography.bodySmall)
         Text("Estimated time is shown above; preference penalties only affect route ranking.", style = MaterialTheme.typography.labelSmall)
     }
+    if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
     if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             bundle!!.routes.forEachIndexed { index, alternative ->
@@ -133,6 +142,63 @@ fun RoutePanel(
         }
         if (progress?.offRoute == true) Text("Off route · recalculating", color = MaterialTheme.colorScheme.error)
         OutlinedButton(onClick = if (navigationMode == NavigationMode.GPS) stopGuidance else model::stopNavigation) { Text("Stop guidance") }
+    }
+}
+
+@Composable
+private fun TrafficReports(state: RouteTrafficState, routeId: String) {
+    var nowMillis by remember(state.fetchedAtMillis) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.fetchedAtMillis) {
+        while (true) {
+            delay(30_000)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    val allReports = state.matchesByRouteId.values.flatten()
+    val activeReports = allReports.filter { it.incident.expiresAtMillis > nowMillis }
+    val selectedReports = state.matchesByRouteId[routeId].orEmpty().filter { it.incident.expiresAtMillis > nowMillis }
+    val selectedClosureIds = selectedReports.filter { it.confirmedClosure }.map { it.incident.id }.toSet()
+    val alternateClosures = state.matchesByRouteId.filterKeys { it != routeId }.values.flatten().filter { match ->
+        match.incident.expiresAtMillis > nowMillis &&
+        match.confirmedClosure && selectedReports.none { it.incident.id == match.incident.id }
+    }.distinctBy { it.incident.id }
+    val reports = (selectedReports + alternateClosures).distinctBy { it.incident.id }
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text("Road reports · ${state.source}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (allReports.isNotEmpty() && activeReports.isEmpty()) "Stored reports expired. Recalculate the route to fetch current reports."
+            else state.statusMessage,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (alternateClosures.any { it.incident.id !in selectedClosureIds }) {
+            Text("A closure report matched another route candidate; closure-free routes are preferred.", style = MaterialTheme.typography.bodySmall)
+        }
+        reports.take(4).forEach { match -> TrafficReportRow(match, onAlternate = match in alternateClosures) }
+        if (reports.size > 4) Text("${reports.size - 4} more reports near this route", style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun TrafficReportRow(match: MatchedTrafficIncident, onAlternate: Boolean) {
+    val report = match.incident
+    val updated = report.updatedAtMillis?.let { "updated ${formatArrival(it)}" } ?: "update time unavailable"
+    val confidence = when (match.confidence) {
+        TrafficDataConfidence.HIGH -> "high confidence"
+        TrafficDataConfidence.MEDIUM -> "medium confidence"
+        TrafficDataConfidence.LOW -> "low confidence"
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            "${if (onAlternate) "Other route · " else ""}${if (match.confirmedClosure) "Closure reported · " else ""}${report.category}${report.location?.let { " · $it" }.orEmpty()}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (match.confirmedClosure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (match.confirmedClosure) FontWeight.SemiBold else FontWeight.Normal,
+        )
+        Text(report.description.take(260), style = MaterialTheme.typography.bodySmall)
+        Text("$confidence · $updated · ${report.source}", style = MaterialTheme.typography.labelSmall)
     }
 }
 

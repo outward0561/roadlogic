@@ -1,6 +1,6 @@
 # RoadLogic — Project Meridian
 
-RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current app displays an online MapLibre map, obtains location with permission, accepts map or coordinate destinations, calculates Valhalla routes, shows route alternatives, and tracks GPS or simulated progress with visual turn instructions. Lane diagrams appear when reliable lane data is present; adaptive timing is in development. Live traffic, address search, and offline route calculation are not available yet.
+RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current app displays an online MapLibre map, obtains location with permission, accepts map or coordinate destinations, calculates Valhalla routes, shows route alternatives, and tracks GPS or simulated progress with visual turn instructions. Lane diagrams appear when reliable lane data is present; speed-adaptive timing is implemented and under test. An optional TfL integration can show London disruption reports and closures while planning a route. It does not provide live traffic speeds, so route times remain Valhalla estimates. Address search and offline route calculation are not available yet.
 
 ## Build
 
@@ -19,3 +19,5 @@ Start Valhalla using the instructions in [backend/valhalla/README.md](backend/va
 ## Data and privacy
 
 Map tiles come from OpenFreeMap, using OpenStreetMap data. Map requests reveal the viewed area and network address to that provider. Location is requested while the app is in use and during an explicitly started GPS navigation foreground service; saved settings stay on-device. Route coordinates are sent to the configured Valhalla server. There is no account, advertising SDK, or analytics. See [DATA_SOURCES.md](DATA_SOURCES.md) and [FEATURES.md](FEATURES.md) for current limits.
+
+TfL disruption reports are off by default. When enabled, RoadLogic sends road identifiers parsed from the route to the TfL Unified API; it does not send the route coordinates or precise position to TfL. Coverage is limited to the roads listed by TfL, currently major London roads. Closures can influence route choice only when road IDs and geometry match with sufficient confidence. This feed does not supply live speeds, and no live speed ETA adjustment is made.

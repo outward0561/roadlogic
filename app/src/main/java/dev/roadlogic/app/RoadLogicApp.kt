@@ -256,7 +256,12 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 onValueChange = { routingPreferencesDraft = routingPreferencesDraft.copy(rerouteSavingMinutes = it.toDouble()) },
                 valueRange = 0f..10f,
             )
-            Text("Traffic feeds and traffic-based reroute suggestions are not connected yet.", style = MaterialTheme.typography.bodySmall)
+            Text("Traffic reports", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(settings.trafficEnabled, onCheckedChange = model::setTrafficEnabled)
+                Text("Fetch TfL road disruption reports while planning routes")
+            }
+            Text("Optional. When enabled, RoadLogic sends major-road identifiers from route instructions to TfL. It does not send your precise location to TfL. Coverage is limited to TfL-listed London roads. This feed contains incidents and closures, not live speeds; route ETAs remain Valhalla estimates. TfL coverage, licensing, and API quota may change.", style = MaterialTheme.typography.bodySmall)
             Button(onClick = { model.setRoutingPreferences(routingPreferencesDraft) }) { Text("Save routing preferences") }
             Text("Lane guidance", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {

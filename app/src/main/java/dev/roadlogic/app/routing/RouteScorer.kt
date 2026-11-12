@@ -16,11 +16,14 @@ object RouteScorer {
     fun rank(candidates: List<RoutePlan>, preferences: RoutingPreferences): List<RoutePlan> {
         require(candidates.isNotEmpty()) { "No route candidates" }
         val diverse = removeNearDuplicates(candidates)
-        val preferred = diverse.filter { route ->
+        val closureFree = diverse.filterNot { it.hasConfirmedClosure }
+        val closureFreeAvailable = closureFree.isNotEmpty()
+        val closureCandidates = closureFree.ifEmpty { diverse }
+        val preferred = closureCandidates.filter { route ->
             (!preferences.avoidTolls || !route.hasToll) &&
                 (!preferences.avoidFerries || !route.hasFerry)
-        }.ifEmpty { diverse }
-        val fastestSeconds = diverse.minOf { it.durationSeconds.coerceAtLeast(0.0) }
+        }.ifEmpty { closureCandidates }
+        val fastestSeconds = closureCandidates.minOf { it.durationSeconds.coerceAtLeast(0.0) }
         val withinAllowance = when (preferences.mode) {
             RoutingMode.BALANCED, RoutingMode.MAIN_ROADS_PREFERRED -> {
                 val allowanceSeconds = min(
@@ -33,19 +36,20 @@ object RouteScorer {
             else -> preferred
         }
 
-        return withinAllowance.map { score(it, preferences) }
+        return withinAllowance.map { score(it, preferences, closureFreeAvailable) }
             .sortedWith(compareBy<RoutePlan> { it.cost?.selectionScore ?: Double.POSITIVE_INFINITY }
                 .thenBy { it.durationSeconds })
     }
 
-    private fun score(route: RoutePlan, preferences: RoutingPreferences): RoutePlan {
+    private fun score(route: RoutePlan, preferences: RoutingPreferences, closureFreeAvailable: Boolean): RoutePlan {
         val time = route.durationSeconds.coerceAtLeast(0.0)
         val manoeuvres = route.maneuvers.filterNot { it.type == 1 || it.type == 4 }
         val complexManoeuvres = manoeuvres.count { it.type in setOf(11, 12, 13, 14, 26) }
         val avoidPenalty = (if (preferences.avoidTolls && route.hasToll) 1_800.0 else 0.0) +
             (if (preferences.avoidFerries && route.hasFerry) 3_600.0 else 0.0)
+        val unavoidableClosurePenalty = if (!closureFreeAvailable && route.hasConfirmedClosure) 900.0 else 0.0
 
-        var roadPenaltySeconds = avoidPenalty
+        var roadPenaltySeconds = avoidPenalty + unavoidableClosurePenalty
         var manoeuvrePenaltySeconds = 0.0
         var selectionScore: Double
         var selectionMetric = "seconds"
@@ -93,8 +97,11 @@ object RouteScorer {
                 reason = "Applies custom road and junction preferences"
             }
         }
+        val completeReason = if (unavoidableClosurePenalty > 0.0) {
+            "$reason; no closure-free candidate was returned, so this reported closure remains flagged"
+        } else reason
         return route.copy(
-            selectionReason = reason,
+            selectionReason = completeReason,
             cost = RouteCost(
                 predictedTimeSeconds = time,
                 roadPreferencePenaltySeconds = roadPenaltySeconds,
@@ -102,7 +109,7 @@ object RouteScorer {
                 reliabilityPenaltySeconds = 0.0,
                 selectionScore = selectionScore,
                 selectionMetric = selectionMetric,
-                reason = reason,
+                reason = completeReason,
             ),
         )
     }

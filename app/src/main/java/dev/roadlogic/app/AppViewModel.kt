@@ -16,7 +16,13 @@ import dev.roadlogic.app.routing.RouteScorer
 import dev.roadlogic.app.routing.RoutingEngine
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRoutingEngine
+import dev.roadlogic.app.traffic.RoadIdentifierExtractor
+import dev.roadlogic.app.traffic.RouteTrafficMatcher
+import dev.roadlogic.app.traffic.RouteTrafficState
+import dev.roadlogic.app.traffic.TflTrafficProvider
+import dev.roadlogic.app.traffic.TrafficIncidentProvider
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,12 +30,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class NavigationMode { NONE, GPS, SIMULATION }
 
 class AppViewModel(context: Context) : ViewModel() {
     private val locationRepository = LocationRepository.getInstance(context)
     private val settingsRepository = SettingsRepository(context)
+    private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
     private val mutableDestination = MutableStateFlow<Coordinates?>(null)
     private val mutableLocationAvailable = MutableStateFlow(true)
     private val mutableManualOrigin = MutableStateFlow<Coordinates?>(null)
@@ -37,6 +45,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val mutableRouteIndex = MutableStateFlow(0)
     private val mutableRouting = MutableStateFlow(false)
     private val mutableRouteError = MutableStateFlow<String?>(null)
+    private val mutableRouteTrafficState = MutableStateFlow<RouteTrafficState?>(null)
     private val mutableNavigationMode = MutableStateFlow(NavigationMode.NONE)
     private val mutableNavigationProgress = MutableStateFlow<NavigationProgress?>(null)
     private val mutableAdaptiveLaneGuidance = MutableStateFlow<AdaptiveLaneGuidanceState?>(null)
@@ -56,6 +65,7 @@ class AppViewModel(context: Context) : ViewModel() {
     val routeIndex = mutableRouteIndex.asStateFlow()
     val routing = mutableRouting.asStateFlow()
     val routeError = mutableRouteError.asStateFlow()
+    val routeTrafficState = mutableRouteTrafficState.asStateFlow()
     val navigationMode = mutableNavigationMode.asStateFlow()
     val navigationProgress = mutableNavigationProgress.asStateFlow()
     val adaptiveLaneGuidance = mutableAdaptiveLaneGuidance.asStateFlow()
@@ -96,6 +106,7 @@ class AppViewModel(context: Context) : ViewModel() {
         mutableRouting.value = false
         mutableDestination.value = coordinates
         mutableRoutes.value = null
+        mutableRouteTrafficState.value = null
         mutableRouteError.value = null
         if (mutableManualOrigin.value != null || location.value != null) calculateRoute()
     }
@@ -106,6 +117,7 @@ class AppViewModel(context: Context) : ViewModel() {
         mutableRouting.value = false
         mutableDestination.value = null
         mutableRoutes.value = null
+        mutableRouteTrafficState.value = null
         mutableRouteError.value = null
     }
     fun setManualOrigin(coordinates: Coordinates?) {
@@ -115,6 +127,7 @@ class AppViewModel(context: Context) : ViewModel() {
         mutableRouting.value = false
         mutableManualOrigin.value = coordinates
         mutableRoutes.value = null
+        mutableRouteTrafficState.value = null
         if (coordinates != null && mutableDestination.value != null) calculateRoute()
     }
     fun selectRoute(index: Int) {
@@ -128,7 +141,11 @@ class AppViewModel(context: Context) : ViewModel() {
         calculateRouteWithPreferences(originOverride, settings.value.routingPreferences)
     }
 
-    private fun calculateRouteWithPreferences(originOverride: Coordinates?, preferences: RoutingPreferences) {
+    private fun calculateRouteWithPreferences(
+        originOverride: Coordinates?,
+        preferences: RoutingPreferences,
+        trafficEnabled: Boolean = settings.value.trafficEnabled,
+    ) {
         val destination = mutableDestination.value ?: return
         val origin = originOverride ?: mutableManualOrigin.value ?: location.value?.coordinates
         if (origin == null) {
@@ -140,12 +157,51 @@ class AppViewModel(context: Context) : ViewModel() {
         routingJob = viewModelScope.launch {
             mutableRouting.value = true
             mutableRouteError.value = null
+            mutableRouteTrafficState.value = null
             try {
                 val engine: RoutingEngine = ValhallaRoutingEngine(settings.value.routingServerUrl)
                 val candidates = engine.calculate(origin, destination, preferences = preferences)
-                val bundle = candidates.copy(routes = RouteScorer.rank(candidates.routes, preferences))
+                var routesForScoring = candidates.routes
+                var trafficState: RouteTrafficState? = null
+                if (trafficEnabled) {
+                    val roadIds = RoadIdentifierExtractor.fromNames(candidates.routes.flatMap { route ->
+                        route.maneuvers.flatMap { it.streetNames }
+                    })
+                    try {
+                        val feed = trafficProvider.fetch(roadIds)
+                        val matches = withContext(Dispatchers.Default) {
+                            candidates.routes.associate { route ->
+                                route.id to RouteTrafficMatcher.match(route, feed.incidents)
+                            }
+                        }
+                        routesForScoring = candidates.routes.map { route ->
+                            route.copy(hasConfirmedClosure = RouteTrafficMatcher.hasConfirmedClosure(matches[route.id].orEmpty()))
+                        }
+                        trafficState = RouteTrafficState(
+                            source = feed.source,
+                            fetchedAtMillis = feed.fetchedAtMillis,
+                            successful = feed.successful,
+                            statusMessage = if (feed.queriedRoadIds.isNotEmpty()) {
+                                "${feed.statusMessage} Route times remain Valhalla baseline estimates; TfL does not provide live speeds here."
+                            } else feed.statusMessage,
+                            matchesByRouteId = matches,
+                        )
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (exception: Exception) {
+                        trafficState = RouteTrafficState(
+                            source = trafficProvider.source,
+                            fetchedAtMillis = System.currentTimeMillis(),
+                            successful = false,
+                            statusMessage = "TfL disruption feed unavailable: ${exception.message ?: "network error"}. Route times remain Valhalla baseline estimates.",
+                            matchesByRouteId = emptyMap(),
+                        )
+                    }
+                }
+                val bundle = candidates.copy(routes = RouteScorer.rank(routesForScoring, preferences))
                 if (requestId != routeRequestId) return@launch
                 mutableRoutes.value = bundle
+                mutableRouteTrafficState.value = trafficState
                 mutableRouteIndex.value = 0
                 if (mutableNavigationMode.value == NavigationMode.GPS) {
                     tracker = RouteProgressTracker(bundle.routes[0])
@@ -233,6 +289,12 @@ class AppViewModel(context: Context) : ViewModel() {
     fun setTheme(value: MapTheme) = viewModelScope.launch { settingsRepository.setTheme(value) }
     fun setUnits(value: DistanceUnits) = viewModelScope.launch { settingsRepository.setUnits(value) }
     fun setSpokenInstructions(value: Boolean) = viewModelScope.launch { settingsRepository.setSpokenInstructions(value) }
+    fun setTrafficEnabled(value: Boolean) = viewModelScope.launch {
+        settingsRepository.setTrafficEnabled(value)
+        if (mutableDestination.value != null) {
+            calculateRouteWithPreferences(null, settings.value.routingPreferences, trafficEnabled = value)
+        }
+    }
     fun setRoutingServerUrl(value: String) = viewModelScope.launch { settingsRepository.setRoutingServerUrl(value) }
     fun setRoutingPreferences(value: RoutingPreferences) = viewModelScope.launch {
         settingsRepository.setRoutingPreferences(value)
