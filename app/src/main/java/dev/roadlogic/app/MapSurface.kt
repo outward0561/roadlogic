@@ -4,6 +4,7 @@ import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +62,7 @@ fun MapSurface(
     onViewportChanged: (OsmMapBounds) -> Unit = {},
     signalStatus: String? = null,
     signalsLoading: Boolean = false,
+    onRetrySignals: () -> Unit = {},
     followNavigation: Boolean,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
@@ -205,10 +207,11 @@ fun MapSurface(
                 when {
                     signals.isNotEmpty() -> "Mapped signals · not live"
                     signalsLoading -> "Loading mapped signals…"
-                    signalStatus != null -> "Signal data unavailable · ${signalStatus.take(45)}"
+                    signalStatus != null -> "Signal data unavailable · $signalStatus · tap to retry"
                     else -> "Mapped signals load by area"
                 },
-                Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall,
+                Modifier.padding(8.dp).then(if (signalStatus != null) Modifier.clickable(onClick = onRetrySignals) else Modifier),
+                style = MaterialTheme.typography.labelSmall,
             )
         }
     }

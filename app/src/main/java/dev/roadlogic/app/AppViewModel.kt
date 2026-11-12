@@ -75,6 +75,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private var placeSearchJob: Job? = null
     private var visibleSignalJob: Job? = null
     private var visibleSignalRequestId = 0
+    private var latestSignalBounds: dev.roadlogic.app.junctions.OsmMapBounds? = null
     private var placeSearchRequestId = 0
     private var simulationJob: Job? = null
     private var lastRecalculationMillis = 0L
@@ -123,6 +124,7 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun loadSignalsForMap(bounds: dev.roadlogic.app.junctions.OsmMapBounds) {
+        latestSignalBounds = bounds
         visibleSignalJob?.cancel()
         val requestId = ++visibleSignalRequestId
         visibleSignalJob = viewModelScope.launch {
@@ -135,6 +137,10 @@ class AppViewModel(context: Context) : ViewModel() {
                 // Map use and standard routing continue when Overpass is unavailable.
             }
         }
+    }
+
+    fun retrySignalsForMap() {
+        latestSignalBounds?.let(::loadSignalsForMap)
     }
 
     fun stopLocation() = locationRepository.stop()

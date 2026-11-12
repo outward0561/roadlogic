@@ -103,6 +103,7 @@ private fun MapScreen(
             onViewportChanged = model::loadSignalsForMap,
             signalStatus = junctionDataError,
             signalsLoading = junctionDataLoading,
+            onRetrySignals = model::retrySignalsForMap,
             followNavigation = navigationMode != NavigationMode.NONE,
             onDestinationSelected = model::selectDestination,
         )
