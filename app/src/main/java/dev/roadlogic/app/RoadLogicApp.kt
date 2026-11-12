@@ -128,7 +128,7 @@ private fun MapScreen(
                         DestinationSearchState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         DestinationSearchState.Empty -> Text("No places found. Try a different search.", style = MaterialTheme.typography.bodySmall)
                         DestinationSearchState.Unavailable -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Search unavailable. Check the Photon server in Settings.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Text("Online search unavailable. Check your connection or try again later.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = model::retryPlaceSearch) { Text("Retry") }
                         }
                         is DestinationSearchState.Results -> Column(
@@ -210,6 +210,7 @@ private fun MapScreen(
 private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     var routingServerDraft by rememberSaveable { mutableStateOf(settings.routingServerUrl) }
+    var geoapifyKey by remember { mutableStateOf("") }
     var photonServerDraft by rememberSaveable { mutableStateOf(settings.photonServerUrl) }
     var routingPreferencesDraft by remember(settings.routingPreferences) { mutableStateOf(settings.routingPreferences) }
     var laneGuidancePreferencesDraft by remember(settings.laneGuidancePreferences) { mutableStateOf(settings.laneGuidancePreferences) }
@@ -349,6 +350,8 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             )
             Button(onClick = { model.setRoutingServerUrl(routingServerDraft) }) { Text("Save routing server") }
             Text("Route requests send the start and destination coordinates to this server. The default works with an Android emulator and local Docker Valhalla.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value = geoapifyKey, onValueChange = { geoapifyKey = it }, label = { Text("Optional Geoapify API key") }, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { model.setGeoapifyKey(geoapifyKey) }) { Text("Save Geoapify key") }
             Text("Photon place search server", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = photonServerDraft,
@@ -358,7 +361,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(onClick = { model.setPhotonServerUrl(photonServerDraft) }) { Text("Save Photon server") }
-            Text("Default: http://10.0.2.2:2322 for the Android emulator. On a phone, use the host computer's reachable Wi-Fi address. Searches send the typed text to this server without GPS location bias. HTTP works in debug builds; use HTTPS for a release server.", style = MaterialTheme.typography.bodySmall)
+            Text("Default: https://photon.komoot.io. No server installation is required. Search text is sent to the provider. Public Photon is for light personal use and has no availability guarantee.", style = MaterialTheme.typography.bodySmall)
             Text("The viewed map area is requested from OpenFreeMap. No account or analytics are required.", style = MaterialTheme.typography.bodySmall)
         }
     }

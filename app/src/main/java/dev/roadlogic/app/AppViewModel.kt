@@ -38,13 +38,15 @@ import kotlinx.coroutines.withContext
 enum class NavigationMode { NONE, GPS, SIMULATION }
 
 class AppViewModel(context: Context) : ViewModel() {
+    private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
+    private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val locationRepository = LocationRepository.getInstance(context)
     private val settingsRepository = SettingsRepository(context)
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
     private val mutableDestination = MutableStateFlow<Coordinates?>(null)
     private val mutableDestinationLabel = MutableStateFlow<String?>(null)
     private val mutablePlaceSearchQuery = MutableStateFlow("")
-    private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(DestinationSearchState.Idle)
+    private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces))
     private val mutableLocationAvailable = MutableStateFlow(true)
     private val mutableManualOrigin = MutableStateFlow<Coordinates?>(null)
     private val mutableRoutes = MutableStateFlow<RouteBundle?>(null)
@@ -140,14 +142,14 @@ class AppViewModel(context: Context) : ViewModel() {
         val requestId = ++placeSearchRequestId
         val normalized = query.trim()
         if (normalized.length < PhotonGeocodingProvider.MIN_QUERY_LENGTH) {
-            mutablePlaceSearchState.value = DestinationSearchState.Idle
+            mutablePlaceSearchState.value = if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces)
             return
         }
         mutablePlaceSearchState.value = DestinationSearchState.Loading
         placeSearchJob = viewModelScope.launch {
             delay(350)
             try {
-                val provider = PhotonGeocodingProvider(settings.value.photonServerUrl)
+                val provider = dev.roadlogic.app.search.OnlineSearchProvider(settings.value.photonServerUrl, searchPreferences.getString("geoapify_key", "").orEmpty())
                 val places = provider.search(normalized)
                 if (requestId == placeSearchRequestId && normalized == mutablePlaceSearchQuery.value.trim()) {
                     mutablePlaceSearchState.value = if (places.isEmpty()) DestinationSearchState.Empty else DestinationSearchState.Results(places)
@@ -167,7 +169,11 @@ class AppViewModel(context: Context) : ViewModel() {
         }
     }
 
+    fun setGeoapifyKey(value: String) { searchPreferences.edit().putString("geoapify_key", value.trim()).apply() }
+
     fun selectSearchResult(result: GeocodingResult) {
+        recentPlaces = (listOf(result) + recentPlaces).distinctBy { it.coordinates }.take(10)
+        searchPreferences.edit().putString("recent", com.google.gson.Gson().toJson(recentPlaces)).apply()
         updatePlaceSearchQuery("")
         selectDestination(result.coordinates)
         mutableDestinationLabel.value = result.title

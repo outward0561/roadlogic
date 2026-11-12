@@ -23,7 +23,7 @@ data class AppSettings(
     val spokenInstructions: Boolean = false,
     val trafficEnabled: Boolean = false,
     val routingServerUrl: String = "http://10.0.2.2:8002",
-    val photonServerUrl: String = "http://10.0.2.2:2322",
+    val photonServerUrl: String = "https://photon.komoot.io",
     val routingPreferences: RoutingPreferences = RoutingPreferences(),
     val laneGuidancePreferences: LaneGuidancePreferences = LaneGuidancePreferences(),
 )
@@ -57,7 +57,7 @@ class SettingsRepository(private val context: Context) {
             spokenInstructions = values[spokenKey] ?: false,
             trafficEnabled = values[trafficEnabledKey] ?: false,
             routingServerUrl = values[routingServerKey] ?: "http://10.0.2.2:8002",
-            photonServerUrl = values[photonServerKey] ?: "http://10.0.2.2:2322",
+            photonServerUrl = values[photonServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://photon.komoot.io",
             routingPreferences = RoutingPreferences(
                 mode = values[routingModeKey]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.BALANCED,
                 avoidTolls = values[avoidTollsKey] ?: false,

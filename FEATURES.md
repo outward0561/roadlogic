@@ -24,3 +24,5 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Camera and road-feature alerts | Not started | Phase 7 |
 | Offline maps and routing | Not started | Phase 8; neither is currently provided |
 | Saved places, search history, and offline search | Not started | Phase 8; search history is intentionally not stored by local Photon search |
+
+Public search update: Photon defaults to https://photon.komoot.io for light personal/development use; no geocoding server is required. Complete UK postcodes use Postcodes.io without a key. An optional Geoapify key can be saved in Settings. Public services have no guaranteed availability. Recent selected destinations are stored locally and shown on reopening the app. Local Photon setup is optional. Valhalla routing configuration remains unchanged. Nearby ranking, partial postcode suggestions, configurable result limits, and expanded failure/selection integration tests remain outstanding.
