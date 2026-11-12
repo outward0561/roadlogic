@@ -16,11 +16,18 @@ import kotlin.math.*
 class OsmJunctionRepository(context: Context) {
     private val mutableSignals = kotlinx.coroutines.flow.MutableStateFlow<List<dev.roadlogic.app.Coordinates>>(emptyList())
     val signals = mutableSignals.asStateFlow()
+    private val mutableLoading = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val loading = mutableLoading.asStateFlow()
+    private val mutableError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val error = mutableError.asStateFlow()
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
 
     /** Loads visible signal markers without requiring a route. Requests stay bounded and cached. */
     suspend fun loadVisibleSignals(visible: OsmMapBounds): List<dev.roadlogic.app.Coordinates> = withContext(Dispatchers.IO) {
+        mutableLoading.value = true
+        mutableError.value = null
+        try {
         val centerLat = (visible.south + visible.north) / 2.0
         val centerLon = (visible.west + visible.east) / 2.0
         val area = (visible.north - visible.south).coerceAtLeast(0.0) * (visible.east - visible.west).coerceAtLeast(0.0)
@@ -32,20 +39,24 @@ class OsmJunctionRepository(context: Context) {
         val north = ceil((centerLat + halfLat) * 100.0) / 100.0
         val east = ceil((centerLon + halfLon) * 100.0) / 100.0
         val bounds = "$south,$west,$north,$east"
-        val file = File(cache, bounds.hashCode().toString() + ".json")
+        val file = File(cache, "signals-${bounds.hashCode()}.json")
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 7 * 86_400_000L) {
             if (System.currentTimeMillis() - prefs.getLong("lastQuery", 0L) >= 60_000L) {
                 prefs.edit().putLong("lastQuery", System.currentTimeMillis()).apply()
-                val query = "[out:json][timeout:20];way[highway]($bounds);(._;>;);out body;"
-                runCatching {
+                val query = "[out:json][timeout:12];node[highway=traffic_signals]($bounds);out body;"
+                try {
                     val endpoint = prefs.getString("endpoint", "https://overpass-api.de/api/interpreter")!!
-                    client.newCall(Request.Builder().url(endpoint).post(FormBody.Builder().add("data", query).build()).build()).execute().use {
-                        check(it.isSuccessful)
+                    client.newCall(Request.Builder().url(endpoint).header("User-Agent", "RoadLogic/0.1 (https://github.com/outward0561/roadlogic)").post(FormBody.Builder().add("data", query).build()).build()).execute().use {
+                        if (!it.isSuccessful) error("OpenStreetMap signal service returned HTTP ${it.code}")
                         val payload = it.body!!.string()
                         JsonParser.parseString(payload).asJsonObject.getAsJsonArray("elements") ?: error("Missing OSM elements")
                         file.writeText(payload)
                     }
+                } catch (failure: Exception) {
+                    mutableError.value = failure.message ?: "OpenStreetMap signal data is unavailable"
                 }
+            } else if (!file.exists()) {
+                mutableError.value = "Waiting for the OpenStreetMap query limit"
             }
         }
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 30 * 86_400_000L) return@withContext emptyList()
@@ -60,6 +71,9 @@ class OsmJunctionRepository(context: Context) {
         }.distinct()
         mutableSignals.value = signals
         signals
+        } finally {
+            mutableLoading.value = false
+        }
     }
     suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
         val points = routes.flatMap { it.points }

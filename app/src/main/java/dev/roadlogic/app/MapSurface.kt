@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,8 @@ fun MapSurface(
     destination: Coordinates?,
     route: RoutePlan?,
     onViewportChanged: (OsmMapBounds) -> Unit = {},
+    signalStatus: String? = null,
+    signalsLoading: Boolean = false,
     followNavigation: Boolean,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
@@ -107,7 +110,13 @@ fun MapSurface(
                 currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
             }
             map = readyMap
-            val bounds = readyMap.projection.visibleRegion.latLngBounds
+        }
+    }
+
+    LaunchedEffect(map, styleGeneration, location) {
+        if (map != null && location == null && styleGeneration > 0) {
+            delay(1_500)
+            val bounds = map?.projection?.visibleRegion?.latLngBounds ?: return@LaunchedEffect
             currentViewportCallback(OsmMapBounds(bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast))
         }
     }
@@ -192,7 +201,15 @@ fun MapSurface(
             Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
         ) {
-            Text(if (signals.isEmpty()) "OSM signals load by map area" else "Mapped signals · not live", Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
+            Text(
+                when {
+                    signals.isNotEmpty() -> "Mapped signals · not live"
+                    signalsLoading -> "Loading mapped signals…"
+                    signalStatus != null -> "Signal data unavailable · ${signalStatus.take(45)}"
+                    else -> "Mapped signals load by area"
+                },
+                Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
 }

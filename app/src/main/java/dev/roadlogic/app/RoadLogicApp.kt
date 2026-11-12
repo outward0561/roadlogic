@@ -70,6 +70,8 @@ private fun MapScreen(
 ) {
     val fix by model.location.collectAsStateWithLifecycle()
     val mappedSignals by model.mappedSignals.collectAsStateWithLifecycle()
+    val junctionDataLoading by model.junctionDataLoading.collectAsStateWithLifecycle()
+    val junctionDataError by model.junctionDataError.collectAsStateWithLifecycle()
     val destination by model.destination.collectAsStateWithLifecycle()
     val destinationLabel by model.destinationLabel.collectAsStateWithLifecycle()
     val searchForStart by model.searchForStart.collectAsStateWithLifecycle()
@@ -99,6 +101,8 @@ private fun MapScreen(
             destination = destination,
             route = routeBundle?.routes?.getOrNull(routeIndex),
             onViewportChanged = model::loadSignalsForMap,
+            signalStatus = junctionDataError,
+            signalsLoading = junctionDataLoading,
             followNavigation = navigationMode != NavigationMode.NONE,
             onDestinationSelected = model::selectDestination,
         )
