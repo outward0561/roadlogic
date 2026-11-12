@@ -40,6 +40,13 @@ enum class NavigationMode { NONE, GPS, SIMULATION }
 class AppViewModel(context: Context) : ViewModel() {
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
+    private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
+    private val junctionPrefs = context.getSharedPreferences("junction_preferences", Context.MODE_PRIVATE)
+    val junctionSettings = MutableStateFlow(dev.roadlogic.app.junctions.JunctionSettings(junctionPrefs.getBoolean("enabled", true), junctionPrefs.getBoolean("roundabouts", true), junctionPrefs.getInt("extra", 5)))
+    fun setJunctionSettings(value: dev.roadlogic.app.junctions.JunctionSettings) {
+        junctionSettings.value = value
+        junctionPrefs.edit().putBoolean("enabled",value.enabled).putBoolean("roundabouts",value.preferRoundabouts).putInt("extra",value.extraMinutes).apply()
+    }
     private val locationRepository = LocationRepository.getInstance(context)
     private val settingsRepository = SettingsRepository(context)
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
@@ -263,7 +270,17 @@ class AppViewModel(context: Context) : ViewModel() {
                         )
                     }
                 }
-                val bundle = candidates.copy(routes = RouteScorer.rank(routesForScoring, preferences))
+                val standard = RouteScorer.rank(routesForScoring, preferences)
+                val junctionOptions = junctionSettings.value
+                val junctionRanked = if (junctionOptions.enabled) {
+                    try {
+                        val analyses = junctionRepository.analyse(routesForScoring)
+                        if (analyses.values.any { it.uncertain > 0 }) standard.map { it.copy(selectionReason = it.selectionReason + "; uncertain OSM junctions — using standard routing") }
+                        else dev.roadlogic.app.junctions.JunctionSelector.rank(routesForScoring, analyses, junctionOptions)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { standard.map { it.copy(selectionReason = it.selectionReason + "; junction preference unavailable — using standard routing") } }
+                } else standard
+                val bundle = candidates.copy(routes = junctionRanked)
                 if (requestId != routeRequestId) return@launch
                 mutableRoutes.value = bundle
                 mutableRouteTrafficState.value = trafficState

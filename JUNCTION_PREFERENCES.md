@@ -1,0 +1,15 @@
+# Junction preferences — initial implementation
+
+Valhalla remains the router. The local deployment pins 3.9.1; the public FOSSGIS deployment's version is externally managed. Existing requests ask for alternatives (currently capped at one per request). No new Valhalla costing parameter is sent. Routes unavailable from Valhalla cannot be discovered by re-ranking.
+
+Settings default to Mild, 15 preference seconds per relevant signal node, roundabout preference enabled, and an absolute five-minute allowance (0–15 whole minutes configurable). ETA is never changed. Ranking uses ETA + 15*signals - 5*qualifying roundabouts, with the reward capped at six roundabouts and a five-second improvement threshold. The hard time filter runs before ranking against the fastest finite positive-duration closure-free returned candidate. Off preserves the original RouteScorer. Cached data is reused on rerouting.
+
+OSM acquisition uses https://overpass-api.de/api/interpreter, configurable through the junctions repository endpoint preference. It requests highway way topology and constituent nodes within a rounded bounding box limited to 0.03 square degrees, at most once per minute, refreshes after seven days and permits cached data up to 30 days. Larger areas fall back to standard routing. Data remains in application-private files; it is OSM-derived data under ODbL, © OpenStreetMap contributors. These downloads do not enable offline Valhalla routing.
+
+Matching requires way-node membership and proximity to actual route geometry. Signal nodes must occur on at least three matched way memberships; repeated node identities are counted once. Direction-tagged signals, pedestrian signals and insufficient approach topology are uncertain and suppress preference ranking. Roundabout rewards currently require a closed mapped way. Signals with uncertain vehicle applicability are not rewarded as signal-free junctions because uncertain routes fall back. Counts remain estimates.
+
+## Outstanding work
+
+This is a conservative first implementation, not the complete requested topology system. Direction-specific matching, mini-roundabouts, junction=circular classification, merging split roundabout ways, multi-head physical junction clustering, geographic indexing, regional extract import, cache eviction/atomic refresh, endpoint controls in the UI, and comprehensive acquisition/matching tests remain outstanding. Multiple stops are not supported by the existing single-leg parser. A five-second score margin is not full cross-recalculation route-identity hysteresis.
+
+Custom pathfinding remains deferred. No verified support for a per-junction linear_cost_factors API is assumed. A later implementation must inspect the actual deployed Valhalla source and tile attributes, and may need a custom dynamic-costing build. Such changes must retain legal access, restrictions and baseline travel times. Public demo availability and alternative counts are not guaranteed. No physical-device or live Overpass validation was performed.

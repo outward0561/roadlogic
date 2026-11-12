@@ -245,6 +245,7 @@ private fun PanelHandle(collapsed: Boolean, onCollapsed: (Boolean) -> Unit) {
 @Composable
 private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
+    val junctionSettings by model.junctionSettings.collectAsStateWithLifecycle()
     var routingServerDraft by rememberSaveable { mutableStateOf(settings.routingServerUrl) }
     var geoapifyKey by remember { mutableStateOf("") }
     var photonServerDraft by rememberSaveable { mutableStateOf(settings.photonServerUrl) }
@@ -272,6 +273,18 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     FilterChip(selected = settings.units == option, onClick = { model.setUnits(option) }, label = { Text(if (option == DistanceUnits.IMPERIAL) "Miles / mph" else "Kilometres / km/h") })
                 }
             }
+            Text("Junction Preferences", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(junctionSettings.enabled, { model.setJunctionSettings(junctionSettings.copy(enabled = it)) })
+                Text("Avoid traffic lights · Mild (15 sec preference penalty)")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(junctionSettings.preferRoundabouts, { model.setJunctionSettings(junctionSettings.copy(preferRoundabouts = it)) })
+                Text("Prefer unsignalised roundabouts")
+            }
+            Text("Maximum extra journey time: ${junctionSettings.extraMinutes} min")
+            Slider(value = junctionSettings.extraMinutes.toFloat(), onValueChange = { model.setJunctionSettings(junctionSettings.copy(extraMinutes = it.toInt())) }, valueRange = 0f..15f, steps = 14)
+            Text("Uses cached OpenStreetMap junction estimates. Missing data falls back to standard routing. Penalties never change the displayed ETA.", style = MaterialTheme.typography.bodySmall)
             Text("Routing mode", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(RoutingMode.FASTEST, RoutingMode.BALANCED).forEach { mode ->

@@ -9,3 +9,5 @@
 7. Add OSM camera and traffic-calming imports and alerts.
 8. Local Photon place search is implemented with provider tests and a reproducible British Isles setup script; validate the imported database and on-device UI. Add properly licensed offline packages, investigate on-device routing, saved places, and optional search history.
 9. Complete accessibility, performance, privacy, release, and installation work. Assess Android Auto separately.
+
+Junction preferences: initial conservative implementation with bounded cached Overpass acquisition, topology-gated estimates, 15-second signal scoring, capped roundabout reward and absolute detour filtering. See JUNCTION_PREFERENCES.md for supported cases and outstanding matching/testing work. Build and deterministic selector tests pass; full feature remains in progress.

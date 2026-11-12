@@ -1,0 +1,70 @@
+package dev.roadlogic.app.junctions
+
+import android.content.Context
+import com.google.gson.JsonParser
+import dev.roadlogic.app.routing.RoutePlan
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.FormBody
+import java.io.File
+import kotlin.math.*
+
+/** Bounded development acquisition. Full way node membership prevents proximity-only counting. */
+class OsmJunctionRepository(context: Context) {
+    private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
+    suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
+        val points = routes.flatMap { it.points }
+        val south = floor(points.minOf { it.latitude }*100)/100-0.01
+        val west = floor(points.minOf { it.longitude }*100)/100-0.01
+        val north = ceil(points.maxOf { it.latitude }*100)/100+0.01
+        val east = ceil(points.maxOf { it.longitude }*100)/100+0.01
+        require((north-south)*(east-west) <= 0.03) { "Junction coverage unavailable for this long route" }
+        val bounds = "$south,$west,$north,$east"
+        val file = File(cache, bounds.hashCode().toString()+".json")
+        val fresh = file.exists() && System.currentTimeMillis()-file.lastModified()<7*86400000L
+        if (!fresh && System.currentTimeMillis()-prefs.getLong("lastQuery",0)>60000) {
+            prefs.edit().putLong("lastQuery",System.currentTimeMillis()).apply()
+            val query = "[out:json][timeout:20];way[highway]($bounds);(._;>;);out body;"
+            runCatching {
+                val endpoint = prefs.getString("endpoint", "https://overpass-api.de/api/interpreter")!!
+                client.newCall(Request.Builder().url(endpoint).post(FormBody.Builder().add("data",query).build()).build()).execute().use {
+                    check(it.isSuccessful)
+                    val json = it.body!!.string()
+                    JsonParser.parseString(json).asJsonObject.getAsJsonArray("elements") ?: error("Missing OSM elements")
+                    file.writeText(json)
+                }
+            }
+        }
+        require(file.exists() && System.currentTimeMillis()-file.lastModified()<30*86400000L)
+        val elements = JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("elements").map { it.asJsonObject }
+        val nodes = elements.filter { it["type"].asString=="node" }.associateBy { it["id"].asLong }
+        val ways = elements.filter { it["type"].asString=="way" }
+        routes.associate { route ->
+            fun near(id: Long): Boolean {
+                val node = nodes[id] ?: return false
+                val lat = node["lat"].asDouble; val lon = node["lon"].asDouble
+                return route.points.zipWithNext().any { (a,b) ->
+                    val scale = cos(lat*PI/180)*111195
+                    val x=(b.longitude-a.longitude)*scale; val y=(b.latitude-a.latitude)*111195
+                    val px=(lon-a.longitude)*scale; val py=(lat-a.latitude)*111195
+                    val f=if(x*x+y*y==0.0) 0.0 else ((px*x+py*y)/(x*x+y*y)).coerceIn(0.0,1.0)
+                    hypot(px-f*x,py-f*y)<8
+                }
+            }
+            val matchedWays = ways.filter { w -> val ids=w.getAsJsonArray("nodes").map { it.asLong }; ids.size>=2 && ids.count(::near)>=2 }
+            val memberships = matchedWays.flatMap { w -> w.getAsJsonArray("nodes").map { it.asLong to w["id"].asLong } }.groupBy({it.first},{it.second})
+            val signals = memberships.keys.filter { id ->
+                val tags=nodes[id]?.getAsJsonObject("tags")
+                memberships[id].orEmpty().distinct().size >= 3 && near(id) && tags?.get("highway")?.asString=="traffic_signals" && tags.get("traffic_signals:direction")==null && tags.get("traffic_signals:vehicle")==null
+            }
+            // Only shared OSM node identity is deduplicated; uncertain multi-head junctions cannot drive ranking.
+            val roundabouts = matchedWays.filter { it.getAsJsonObject("tags")?.get("junction")?.asString=="roundabout" && it.getAsJsonArray("nodes").first()==it.getAsJsonArray("nodes").last() }
+            val uncertain = memberships.keys.count { id -> val t=nodes[id]?.getAsJsonObject("tags"); (t?.get("highway")?.asString=="traffic_signals" && id !in signals) || t?.get("crossing")?.asString=="traffic_signals" || t?.get("traffic_signals:direction")!=null }
+            route.id to JunctionAnalysis(signals.size,roundabouts.count { w -> w.getAsJsonArray("nodes").none { it.asLong in signals } },uncertain)
+        }
+    }
+    companion object { private val client=OkHttpClient.Builder().callTimeout(25,java.util.concurrent.TimeUnit.SECONDS).build() }
+}
