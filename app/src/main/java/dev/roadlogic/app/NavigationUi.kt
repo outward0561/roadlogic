@@ -119,12 +119,12 @@ fun RoutePanel(
 
     if (navigationMode == NavigationMode.NONE && progress?.completed != true) {
         if (currentLocation != null && manualOrigin == null) {
-            Button(onClick = startGpsNavigation) { Text("Start GPS guidance") }
+            Button(onClick = startGpsNavigation, enabled = !routing) { Text("Start GPS guidance") }
         }
         if (BuildConfig.DEBUG) {
             Text("Developer route replay · ${(simulationSpeed * 2.23694f).roundToInt()} mph")
             Slider(value = simulationSpeed, onValueChange = { simulationSpeed = it }, valueRange = 3f..30f)
-            OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }) { Text("Simulate journey ×20") }
+            OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }, enabled = !routing) { Text("Simulate journey ×20") }
         }
     } else {
         if (progress?.completed == true) Text("Arrived at destination", style = MaterialTheme.typography.titleMedium)

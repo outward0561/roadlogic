@@ -76,3 +76,9 @@ Android instrumented regression tests exercise the actual Android parser, HTTP r
 - CI build and existing JVM/Android suites passed in run 43289259523; direct stop/restart validation on a phone remains unverified.
 
 Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlogic/actions/runs/43283470067) passed 28 Android tests including the opt-in live HTTPS area download, and 56 JVM tests with one optional live-router skip. Debug APK uploaded; no physical-device test claimed.
+
+## 0.1.3 — Apply traffic-light avoidance to route previews
+
+- Recalculate the preview after junction preferences change and ask Valhalla for up to two alternatives.
+- Compare mapped signal approaches with each candidate, using a bounded Overpass query and cached results.
+- Consider uncertain signals conservatively when comparing alternatives. Show the outcome and estimated counts in the route details.

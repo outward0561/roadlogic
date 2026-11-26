@@ -1,17 +1,24 @@
 package dev.roadlogic.app.junctions
 
 import android.content.Context
+import android.util.AtomicFile
 import com.google.gson.JsonParser
 import dev.roadlogic.app.routing.RoutePlan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.FormBody
 import java.io.File
-import kotlin.math.*
+import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
+import kotlin.math.floor
 
-/** Bounded development acquisition. Full way node membership prevents proximity-only counting. */
 class OsmJunctionRepository(context: Context) {
     private val mapSignals = OsmViewportSignalLoader(context)
     val signals = mapSignals.signals
@@ -20,61 +27,101 @@ class OsmJunctionRepository(context: Context) {
     val coverage = mapSignals.coverage
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
+    private val http = OsmSignalHttpClient(client, System::currentTimeMillis)
+    private val analysisMutex = Mutex()
 
     suspend fun restoreSavedSignals() = mapSignals.restoreSavedSignals()
 
     suspend fun loadVisibleSignals(visible: OsmMapBounds) = mapSignals.load(visible)
 
-    suspend fun analyse(routes: List<RoutePlan>): Map<String,JunctionAnalysis> = withContext(Dispatchers.IO) {
+    suspend fun analyse(routes: List<RoutePlan>): Map<String, JunctionAnalysis> = withContext(Dispatchers.IO) {
         val points = routes.flatMap { it.points }
-        val south = floor(points.minOf { it.latitude }*100)/100-0.01
-        val west = floor(points.minOf { it.longitude }*100)/100-0.01
-        val north = ceil(points.maxOf { it.latitude }*100)/100+0.01
-        val east = ceil(points.maxOf { it.longitude }*100)/100+0.01
-        require((north-south)*(east-west) <= 0.03) { "Junction coverage unavailable for this long route" }
-        val bounds = "$south,$west,$north,$east"
-        val file = File(cache, bounds.hashCode().toString()+".json")
-        val fresh = file.exists() && System.currentTimeMillis()-file.lastModified()<7*86400000L
-        if (!fresh && System.currentTimeMillis()-prefs.getLong("lastQuery",0)>60000) {
-            prefs.edit().putLong("lastQuery",System.currentTimeMillis()).apply()
-            val query = "[out:json][timeout:20];way[highway]($bounds);(._;>;);out body;"
-            runCatching {
-                val endpoint = prefs.getString("endpoint", "https://overpass-api.de/api/interpreter")!!
-                client.newCall(Request.Builder().url(endpoint).post(FormBody.Builder().add("data",query).build()).build()).execute().use {
-                    check(it.isSuccessful)
-                    val json = it.body!!.string()
-                    JsonParser.parseString(json).asJsonObject.getAsJsonArray("elements") ?: error("Missing OSM elements")
-                    file.writeText(json)
-                }
-            }
+        val bounds = OsmMapBounds(
+            south = (floor(points.minOf { it.latitude } * 100) / 100 - 0.01).coerceAtLeast(-90.0),
+            west = (floor(points.minOf { it.longitude } * 100) / 100 - 0.01).coerceAtLeast(-180.0),
+            north = (ceil(points.maxOf { it.latitude } * 100) / 100 + 0.01).coerceAtMost(90.0),
+            east = (ceil(points.maxOf { it.longitude } * 100) / 100 + 0.01).coerceAtMost(180.0),
+        )
+        val height = bounds.north - bounds.south
+        val width = bounds.east - bounds.west
+        if (height > 0.5 || width > 0.5 || height * width > 0.12) {
+            throw JunctionDataUnavailable("the route spans too large an area")
         }
-        require(file.exists() && System.currentTimeMillis()-file.lastModified()<30*86400000L)
-        val elements = JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("elements").map { it.asJsonObject }
-        val nodes = elements.filter { it["type"].asString=="node" }.associateBy { it["id"].asLong }
-        val ways = elements.filter { it["type"].asString=="way" }
+        val endpoint = prefs.getString("endpoint", null) ?: bounds.defaultOverpassEndpoint()
+        val box = "${bounds.south},${bounds.west},${bounds.north},${bounds.east}"
+        val dataset = analysisMutex.withLock { loadDataset(endpoint, box) }
         routes.associate { route ->
-            fun near(id: Long): Boolean {
-                val node = nodes[id] ?: return false
-                val lat = node["lat"].asDouble; val lon = node["lon"].asDouble
-                return route.points.zipWithNext().any { (a,b) ->
-                    val scale = cos(lat*PI/180)*111195
-                    val x=(b.longitude-a.longitude)*scale; val y=(b.latitude-a.latitude)*111195
-                    val px=(lon-a.longitude)*scale; val py=(lat-a.latitude)*111195
-                    val f=if(x*x+y*y==0.0) 0.0 else ((px*x+py*y)/(x*x+y*y)).coerceIn(0.0,1.0)
-                    hypot(px-f*x,py-f*y)<8
-                }
-            }
-            val matchedWays = ways.filter { w -> val ids=w.getAsJsonArray("nodes").map { it.asLong }; ids.size>=2 && ids.count(::near)>=2 }
-            val memberships = matchedWays.flatMap { w -> w.getAsJsonArray("nodes").map { it.asLong to w["id"].asLong } }.groupBy({it.first},{it.second})
-            val signals = memberships.keys.filter { id ->
-                val tags=nodes[id]?.getAsJsonObject("tags")
-                memberships[id].orEmpty().distinct().size >= 3 && near(id) && tags?.get("highway")?.asString=="traffic_signals" && tags.get("traffic_signals:direction")==null && tags.get("traffic_signals:vehicle")==null
-            }
-            // Only shared OSM node identity is deduplicated; uncertain multi-head junctions cannot drive ranking.
-            val roundabouts = matchedWays.filter { it.getAsJsonObject("tags")?.get("junction")?.asString=="roundabout" && it.getAsJsonArray("nodes").first()==it.getAsJsonArray("nodes").last() }
-            val uncertain = memberships.keys.count { id -> val t=nodes[id]?.getAsJsonObject("tags"); (t?.get("highway")?.asString=="traffic_signals" && id !in signals) || t?.get("crossing")?.asString=="traffic_signals" || t?.get("traffic_signals:direction")!=null }
-            route.id to JunctionAnalysis(signals.size,roundabouts.count { w -> w.getAsJsonArray("nodes").none { it.asLong in signals } },uncertain)
+            currentCoroutineContext().ensureActive()
+            route.id to dataset.analyse(route)
         }
     }
-    companion object { private val client=OkHttpClient.Builder().callTimeout(25,java.util.concurrent.TimeUnit.SECONDS).build() }
+
+    private suspend fun loadDataset(endpoint: String, box: String): OsmRouteJunctions {
+        val file = File(cache, "route-junctions-v2-${box.hashCode()}-${endpoint.hashCode()}.json")
+        val age = System.currentTimeMillis() - file.lastModified()
+        val cached = if (file.isFile && age < OsmSignalLoader.MAX_CACHE_MS && file.length() <= OsmSignalLoader.MAX_BYTES) {
+            runCatching { parse(AtomicFile(file).openRead().use { it.readBytes() }) }.getOrNull()
+        } else null
+        if (cached != null && age < OsmSignalLoader.FRESH_MS) return cached
+        val now = System.currentTimeMillis()
+        if (now < prefs.getLong("nextRouteJunctionQuery", 0)) {
+            return cached ?: throw JunctionDataUnavailable("the junction service is cooling down")
+        }
+        prefs.edit().putLong("nextRouteJunctionQuery", now + QUERY_INTERVAL_MS).apply()
+
+        // Fetch only junctions, ways connected to them, and those ways' constituent nodes.
+        val query = "[out:json][timeout:10];" +
+            "(node[highway=traffic_signals]($box);node[crossing=traffic_signals]($box);" +
+            "node[highway=mini_roundabout]($box);)->.junctions;" +
+            "way(bn.junctions)[highway]->.approaches;" +
+            "way[junction=roundabout]($box)->.circles;" +
+            "(.junctions;.approaches;.circles;node(w.approaches);node(w.circles););out body;"
+        try {
+            val url = endpoint.toHttpUrl().newBuilder().addQueryParameter("data", query).build()
+            require(url.isHttps)
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "RoadLogic/0.1.3 (https://github.com/outward0561/roadlogic)")
+                .build()
+            val payload = http.download(request)
+            val dataset = parse(payload)
+            currentCoroutineContext().ensureActive()
+            // A disk failure need not discard otherwise valid data for the current calculation.
+            runCatching {
+                val atomic = AtomicFile(file)
+                val output = atomic.startWrite()
+                try {
+                    output.write(payload)
+                    atomic.finishWrite(output)
+                } catch (failure: Exception) {
+                    atomic.failWrite(output)
+                    throw failure
+                }
+                cache.listFiles { entry -> entry.name.startsWith("route-junctions-v2-") && entry.extension == "json" }
+                    ?.sortedByDescending { it.lastModified() }?.drop(16)?.forEach { it.delete() }
+            }
+            return dataset
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (failure is OsmSignalHttpClient.HttpFailure && failure.retryAfterMillis != null) {
+                prefs.edit().putLong(
+                    "nextRouteJunctionQuery", System.currentTimeMillis() + maxOf(QUERY_INTERVAL_MS, failure.retryAfterMillis),
+                ).apply()
+            }
+            return cached ?: throw JunctionDataUnavailable("OpenStreetMap junction data could not be loaded")
+        }
+    }
+
+    private fun parse(bytes: ByteArray): OsmRouteJunctions {
+        val root = JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject
+        require(!root.has("remark")) { "Incomplete OSM junction response" }
+        return OsmRouteJunctions(root.getAsJsonArray("elements").map { it.asJsonObject })
+    }
+
+    private companion object {
+        const val QUERY_INTERVAL_MS = 60_000L
+        val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
+    }
 }
+
+internal class JunctionDataUnavailable(val reason: String) : Exception(reason)

@@ -8,9 +8,7 @@ internal data class SignalArea(val south: Int, val west: Int, val north: Int, va
     val bounds get() = OsmMapBounds(south / 100.0, west / 100.0, north / 100.0, east / 100.0)
     val key get() = "${south}_${west}_${north}_${east}"
     val query get() = "[out:xml][timeout:12];node[highway=traffic_signals](${south / 100.0},${west / 100.0},${north / 100.0},${east / 100.0});out body;"
-    // Only use the regional provider where its Europe coverage is unambiguous.
-    val defaultEndpoint get() = if (south >= 4900 && north <= 6100 && west >= -1100 && east <= 200)
-        "https://ovp.dresel.systems/api/interpreter" else "https://overpass-api.de/api/interpreter"
+    val defaultEndpoint get() = bounds.defaultOverpassEndpoint()
 
     companion object {
         fun forBounds(visible: OsmMapBounds): SignalArea {
@@ -32,3 +30,10 @@ internal data class SignalArea(val south: Int, val west: Int, val north: Int, va
 
 fun OsmMapBounds.contains(other: OsmMapBounds): Boolean =
     south <= other.south && north >= other.north && west <= other.west && east >= other.east
+
+
+// Only use the regional provider where its Europe coverage is unambiguous.
+internal fun OsmMapBounds.defaultOverpassEndpoint(): String =
+    if (south >= 49.0 && north <= 61.0 && west >= -11.0 && east <= 2.0)
+        "https://ovp.dresel.systems/api/interpreter"
+    else "https://overpass-api.de/api/interpreter"

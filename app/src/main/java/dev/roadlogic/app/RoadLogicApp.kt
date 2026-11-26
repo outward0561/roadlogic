@@ -1,5 +1,6 @@
 package dev.roadlogic.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -53,7 +54,12 @@ fun RoadLogicApp(
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     if (settingsOpen) {
-        SettingsScreen(model, onBack = { settingsOpen = false })
+        val closeSettings = {
+            settingsOpen = false
+            model.refreshRoutePreviewAfterSettings()
+        }
+        BackHandler(onBack = closeSettings)
+        SettingsScreen(model, onBack = closeSettings)
     } else {
         MapScreen(model, hasLocationPermission, requestLocationPermission, startGpsNavigation, stopGuidance, onSettings = { settingsOpen = true })
     }
@@ -289,12 +295,16 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 Text("Avoid traffic lights · Mild (15 sec preference penalty)")
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(junctionSettings.preferRoundabouts, { model.setJunctionSettings(junctionSettings.copy(preferRoundabouts = it)) })
+                Checkbox(
+                    checked = junctionSettings.preferRoundabouts,
+                    onCheckedChange = { model.setJunctionSettings(junctionSettings.copy(preferRoundabouts = it)) },
+                    enabled = junctionSettings.enabled,
+                )
                 Text("Prefer unsignalised roundabouts")
             }
             Text("Maximum extra journey time: ${junctionSettings.extraMinutes} min")
             Slider(value = junctionSettings.extraMinutes.toFloat(), onValueChange = { model.setJunctionSettings(junctionSettings.copy(extraMinutes = it.toInt())) }, valueRange = 0f..15f, steps = 14)
-            Text("Uses cached OpenStreetMap junction estimates. Missing data falls back to standard routing. Penalties never change the displayed ETA.", style = MaterialTheme.typography.bodySmall)
+            Text("Compares available routes using mapped signals and your extra-time limit. Route details show why the recommendation changed or stayed the same.", style = MaterialTheme.typography.bodySmall)
             Text("Routing mode", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(RoutingMode.FASTEST, RoutingMode.BALANCED).forEach { mode ->

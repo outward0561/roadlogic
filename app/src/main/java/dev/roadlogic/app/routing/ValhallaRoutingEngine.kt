@@ -43,7 +43,7 @@ class ValhallaRoutingEngine(
             profiles.map { profile ->
                 async {
                     try {
-                        requestRoute(origin, destination, profile, alternatives.coerceIn(0, 1), preferences)
+                        requestRoute(origin, destination, profile, alternatives.coerceIn(0, 2), preferences)
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {

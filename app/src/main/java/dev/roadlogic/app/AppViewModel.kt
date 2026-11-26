@@ -5,6 +5,9 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.roadlogic.app.junctions.JunctionDataUnavailable
+import dev.roadlogic.app.junctions.JunctionSelector
+import dev.roadlogic.app.junctions.JunctionSettings
 import dev.roadlogic.app.navigation.NavigationProgress
 import dev.roadlogic.app.navigation.RouteProgressTracker
 import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceController
@@ -80,6 +83,8 @@ class AppViewModel(context: Context) : ViewModel() {
     private var simulationJob: Job? = null
     private var lastRecalculationMillis = 0L
     private var routeRequestId = 0
+    private var requestedJunctionSettings: JunctionSettings? = null
+    private var previewJunctionSettings: JunctionSettings? = null
 
     val destination = mutableDestination.asStateFlow()
     val destinationLabel = mutableDestinationLabel.asStateFlow()
@@ -241,6 +246,14 @@ class AppViewModel(context: Context) : ViewModel() {
         }
     }
 
+    fun refreshRoutePreviewAfterSettings() {
+        if (mutableNavigationMode.value == NavigationMode.NONE &&
+            (mutableRoutes.value != null || mutableRouting.value) &&
+            junctionSettings.value != (if (mutableRouting.value) requestedJunctionSettings else previewJunctionSettings)) {
+            calculateRoute()
+        }
+    }
+
     fun calculateRoute(originOverride: Coordinates? = null) {
         calculateRouteWithPreferences(originOverride, settings.value.routingPreferences)
     }
@@ -258,6 +271,8 @@ class AppViewModel(context: Context) : ViewModel() {
         }
         routingJob?.cancel()
         val requestId = ++routeRequestId
+        val junctionOptions = junctionSettings.value
+        requestedJunctionSettings = junctionOptions
         routingJob = viewModelScope.launch {
             mutableRouting.value = true
             mutableRouteError.value = null
@@ -303,18 +318,32 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)
-                val junctionOptions = junctionSettings.value
                 val junctionRanked = if (junctionOptions.enabled) {
-                    try {
-                        val analyses = junctionRepository.analyse(routesForScoring)
-                        if (analyses.values.any { it.uncertain > 0 }) standard.map { it.copy(selectionReason = it.selectionReason + "; uncertain OSM junctions — using standard routing") }
-                        else dev.roadlogic.app.junctions.JunctionSelector.rank(routesForScoring, analyses, junctionOptions)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { standard.map { it.copy(selectionReason = it.selectionReason + "; junction preference unavailable — using standard routing") } }
+                    val eligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
+                    when {
+                        eligible.size < 2 -> (eligible.ifEmpty { standard }).map { route ->
+                            route.copy(selectionReason = "Traffic-light avoidance is on. No distinct alternative met the extra-time and road preferences.")
+                        }
+                        else -> try {
+                            val analyses = junctionRepository.analyse(eligible)
+                            JunctionSelector.rank(routesForScoring, analyses, junctionOptions, standard, preferences)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            val reason = (failure as? JunctionDataUnavailable)?.reason ?: "junction estimates were unavailable"
+                            // The junction detour limit still applies when comparison data is missing.
+                            val standardWithinLimit = eligible.firstOrNull { it.points == standard.first().points }
+                                ?: eligible.first()
+                            (listOf(standardWithinLimit) + eligible.filter { it.id != standardWithinLimit.id }).map {
+                                it.copy(selectionReason = "Traffic-light avoidance could not compare routes because $reason.")
+                            }
+                        }
+                    }
                 } else standard
                 val bundle = candidates.copy(routes = junctionRanked)
                 if (requestId != routeRequestId) return@launch
                 mutableRoutes.value = bundle
+                previewJunctionSettings = junctionOptions
                 mutableRouteTrafficState.value = trafficState
                 mutableRouteIndex.value = 0
                 if (mutableNavigationMode.value == NavigationMode.GPS) {

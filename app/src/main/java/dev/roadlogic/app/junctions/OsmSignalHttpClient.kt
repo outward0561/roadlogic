@@ -11,7 +11,7 @@ import kotlin.coroutines.resumeWithException
 import dev.roadlogic.app.junctions.OsmSignalLoader.Companion.MAX_BYTES
 import dev.roadlogic.app.junctions.OsmSignalLoader.Companion.MAX_BACKOFF_MS
 
-/** Shared cancellable, size-bounded HTTPS transport for OSM XML sources. */
+/** Shared cancellable, size-bounded HTTPS transport for OSM data sources. */
 internal class OsmSignalHttpClient(private val client: OkHttpClient, private val now: () -> Long) {
     suspend fun download(request: Request): ByteArray = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
