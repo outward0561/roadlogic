@@ -6,7 +6,7 @@
 - Added topology-based detection for right turns out of minor roads onto busy two-way roads and straight crossings of busy roads with opposing traffic.
 - Added exemptions for mapped vehicle signals, one-way roads, roundabouts, mini-roundabouts, and explicitly mapped central reservations; residential streets are not assumed busy by class alone.
 - Added a local road-class/lane/time-of-week gap-wait model, optional directional live/historical volume interface, configurable detour cap, settings controls, and route comparison details.
-- Added 14 deterministic tests for routing, topology, exemptions, dynamic flow, detour limits, and remaining ETA. Full Android CI validation is pending.
+- Added 14 deterministic tests for routing, topology, exemptions, dynamic flow, detour limits, and remaining ETA. [CI run 45924805514](https://github.com/outward0561/roadlogic/actions/runs/45924805514) passed 91 JVM tests, 28 Android emulator tests, and the debug APK build.
 - No live traffic-volume or congestion-charge boundary provider is configured; the existing TfL feed remains incidents/closures only.
 
 ## Unreleased — local Photon destination search
