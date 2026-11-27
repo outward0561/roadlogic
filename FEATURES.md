@@ -4,7 +4,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | [CI run 45924805514](https://github.com/outward0561/roadlogic/actions/runs/45924805514): 91 JVM tests and 28 Android emulator tests, zero failures, one optional skip in each suite; `assembleDebug` produced the APK |
+| Android project and debug APK | Tested | [CI run 45926494082](https://github.com/outward0561/roadlogic/actions/runs/45926494082): 93 JVM tests and 28 Android emulator tests, zero failures, one optional skip in each suite; `assembleDebug` produced the APK |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
@@ -25,7 +25,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Signal delay estimates and ETA adjustment | Tested | Configurable waits, Valhalla overlap credit, candidate ranking and remaining ETA covered by tests. Replayed real Valhalla and OSM responses. [Build and test run](https://github.com/outward0561/roadlogic/actions/runs/45915936384) |
 | GPS learning for signal waits | Implemented, unverified | The observation and estimation logic passed fixture tests. Validation with real driving observations is pending. |
 | Avoid traffic lights in route previews | Tested | Junction matching and ranking regressions passed. A replay of live Valhalla and OSM responses selected a route with 7 estimated signal junctions instead of 13. [Android build and test run](https://github.com/outward0561/roadlogic/actions/runs/45913284733) |
-| Left-hand-traffic cross-traffic avoidance | Tested | [CI run 45924805514](https://github.com/outward0561/roadlogic/actions/runs/45924805514) passed the full debug build and existing JVM/emulator suites; 14 targeted routing/progress tests cover topology, exceptions, traffic profiles, ETA and the strict detour limit. Live/historical volume feed and congestion-charge boundary data are not configured; driving side is not detected automatically. |
+| Left-hand-traffic cross-traffic avoidance | Tested | [CI run 45926494082](https://github.com/outward0561/roadlogic/actions/runs/45926494082) passed the full debug build and JVM/emulator suites; 15 targeted cross-traffic tests plus route-selector regressions cover topology, exceptions, traffic profiles, ETA and detour limits. Live/historical volume feed and congestion-charge boundary data are not configured; driving side is not detected automatically. |
 | Restore saved signal markers after restart | Implemented, unverified | Latest eight loaded map areas are saved to a private atomic snapshot and restored at app start. Version 0.1.2 builds in [CI run 43289259523](https://github.com/outward0561/roadlogic/actions/runs/43289259523); an on-device relaunch check remains. |
 | Map signal download/cache on Android | Tested | 14 deterministic Android 10 emulator tests and debug build passed in [CI run 43279061794](https://github.com/outward0561/roadlogic/actions/runs/43279061794). Includes reproduction of the old parser failure. One bounded tile per request; public-service availability and phone rendering remain unverified. |
 | Camera and road-feature alerts | Not started | Phase 7 |
