@@ -61,3 +61,11 @@ A workspace HTTPS check on 12 November 2026 returned 81 signal nodes in 13,044 b
 The JVM tests cover matching a signal on a single mapped approach, direction, vehicle applicability, uncertain signals, exact route duplicates, detour limits and exclusions for closures and avoided tolls. Replaying a public Valhalla response with two alternatives and a live OSM junction response through the app scorer changed the recommendation from 13 estimated signal junctions to 7, with a 16-second increase in Valhalla ETA. This comparison uses a fixed sample journey.
 
 CI built and uploaded the debug APK. It passed 61 JVM tests and 27 Android emulator tests, with one opt-in live check skipped in each suite. [Build and test run](https://github.com/outward0561/roadlogic/actions/runs/45913284733)
+
+## Signal delay validation in 0.1.4
+
+The verification covers vehicle approach matching, grouped heads, pedestrian signals, estimated versus added waits, the five-minute original ETA limit, Valhalla speed-source requests, remaining ETA, and GPS learning with deterministic fixes.
+
+The public router accepted the base-speed request and returned two alternatives. Replaying it with OSM junction geometry reduced the adjusted estimate from 21 min 22 sec to 20 min 14 sec by selecting a route with 7 estimated signal junctions instead of 13. The recommended route had 105 seconds of modelled waiting, of which 99 seconds were added after crediting overlap. The replay measures model output. GPS learning accuracy on real drives remains unverified.
+
+The debug APK built successfully. CI passed 75 JVM and 27 Android emulator tests. One opt-in live test was skipped in each suite. [Build and test run](https://github.com/outward0561/roadlogic/actions/runs/45915936384)
