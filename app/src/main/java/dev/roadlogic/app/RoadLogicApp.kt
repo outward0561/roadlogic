@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.roadlogic.app.junctions.JunctionSettings
+import dev.roadlogic.app.junctions.CrossTrafficSettings
 import dev.roadlogic.app.routing.RoutingMode
 import dev.roadlogic.app.search.DestinationSearchState
 import kotlin.math.roundToInt
@@ -304,6 +305,30 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 )
                 Text("Prefer unsignalised roundabouts")
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = junctionSettings.avoidCrossTraffic,
+                    onCheckedChange = { model.setJunctionSettings(junctionSettings.copy(avoidCrossTraffic = it)) },
+                )
+                Text("Avoid difficult busy-road crossings")
+            }
+            if (junctionSettings.avoidCrossTraffic) {
+                Text("Maximum extra realistic journey time · ${junctionSettings.crossTrafficMaximumExtraMinutes} min")
+                Slider(
+                    value = junctionSettings.crossTrafficMaximumExtraMinutes.toFloat(),
+                    onValueChange = {
+                        model.setJunctionSettings(junctionSettings.copy(crossTrafficMaximumExtraMinutes = it.roundToInt()))
+                    },
+                    valueRange = 0f..CrossTrafficSettings.MAX_EXTRA_MINUTES.toFloat(),
+                    steps = CrossTrafficSettings.MAX_EXTRA_MINUTES - 1,
+                )
+                Text(
+                    "This assumes left-hand traffic, such as in the UK or Ireland. Turn it off in right-hand-traffic countries. RoadLogic checks mapped road connections and avoids right turns out of minor roads and straight crossings of busy two-way roads. Signals, one-way exits, roundabouts and mapped two-stage crossings are allowed. Residential streets are not treated as busy from road class alone.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Traffic volume is estimated from road class, lane count, and local weekday/time. No live or measured historical flow provider is configured.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (junctionSettings.enabled) {
                 Text("Expected wait per signal junction · ${junctionSettings.defaultWaitSeconds} sec")
                 Slider(
@@ -321,14 +346,6 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     valueRange = 0f..JunctionSettings.MAX_EXTRA_MINUTES.toFloat(),
                     steps = JunctionSettings.MAX_EXTRA_MINUTES - 1,
                 )
-                if (!settings.routingServerUrl.trimEnd('/').equals("https://valhalla1.openstreetmap.de", ignoreCase = true)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(junctionSettings.useStockValhallaSpeeds, {
-                            model.setJunctionSettings(junctionSettings.copy(useStockValhallaSpeeds = it))
-                        })
-                        Text("Use base road speeds on this stock Valhalla server")
-                    }
-                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(junctionSettings.learnWaits, {
                         model.setJunctionSettings(junctionSettings.copy(learnWaits = it))
@@ -338,6 +355,17 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 Text("Optional. RoadLogic keeps average waits on this device by approach, time of day and weekday.",
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = model::clearSignalWaitHistory) { Text("Clear learned signal waits") }
+            }
+            if ((junctionSettings.enabled || junctionSettings.avoidCrossTraffic) &&
+                !settings.routingServerUrl.trimEnd('/').equals("https://valhalla1.openstreetmap.de", ignoreCase = true)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(junctionSettings.useStockValhallaSpeeds, {
+                        model.setJunctionSettings(junctionSettings.copy(useStockValhallaSpeeds = it))
+                    })
+                    Text("Use base road speeds on this stock Valhalla server")
+                }
+                Text("The cross-traffic preference uses bounded OpenStreetMap road topology. It uses a road-class and local time estimate because no live traffic-volume feed is configured. The detour limit includes the estimated waiting time when RoadLogic can identify a static Valhalla baseline.",
+                    style = MaterialTheme.typography.bodySmall)
             }
             Text("Routing mode", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

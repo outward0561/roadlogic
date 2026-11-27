@@ -1,0 +1,233 @@
+package dev.roadlogic.app.junctions
+
+import com.google.gson.JsonParser
+import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.routing.RoutingPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+class CrossTrafficAvoidanceTest {
+    private val centre = Coordinates(52.0, -1.0)
+    private val west = Coordinates(52.0, -1.0008)
+    private val east = Coordinates(52.0, -0.9992)
+    private val south = Coordinates(51.9992, -1.0)
+    private val north = Coordinates(52.0008, -1.0)
+
+    private fun route(id: String, points: List<Coordinates>, duration: Double = 600.0) =
+        RoutePlan(id, points, emptyList(), 1_000.0, duration, usesStockValhallaSpeeds = true)
+
+    private fun network(
+        mainClass: String = "secondary",
+        mainTags: String = "",
+        minorClass: String = "residential",
+        middleNodeTags: String = "",
+        mainNodes: String = "[1,2,3]",
+        minorNodes: String = "[4,2,5]",
+    ) = OsmRouteJunctions(JsonParser.parseString("""
+        [
+          {"type":"node","id":1,"lat":${west.latitude},"lon":${west.longitude}},
+          {"type":"node","id":2,"lat":${centre.latitude},"lon":${centre.longitude}$middleNodeTags},
+          {"type":"node","id":3,"lat":${east.latitude},"lon":${east.longitude}},
+          {"type":"node","id":4,"lat":${south.latitude},"lon":${south.longitude}},
+          {"type":"node","id":5,"lat":${north.latitude},"lon":${north.longitude}},
+          {"type":"way","id":10,"nodes":$mainNodes,"tags":{"highway":"$mainClass"$mainTags}},
+          {"type":"way","id":20,"nodes":$minorNodes,"tags":{"highway":"$minorClass"}}
+        ]
+    """.trimIndent()).asJsonArray.map { it.asJsonObject })
+
+    @Test fun rightTurnFromMinorOntoBusyTwoWayMainRoadIsEstimated() {
+        val analysis = network().analyseCrossTraffic(route("right", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(1, analysis.junctionCount)
+        assertEquals(CrossTrafficManoeuvre.RIGHT_FROM_MINOR, analysis.passages.single().manoeuvre)
+        assertEquals("secondary", analysis.passages.single().mainRoadClass)
+        assertTrue(analysis.passages.single().expectedWaitSeconds > 4.0)
+        assertTrue(analysis.passages.single().routeFraction in 0.0..1.0)
+    }
+
+    @Test fun straightCrossingOfTwoWayMainRoadIsEstimatedEvenOnOneContinuousMinorWay() {
+        val analysis = network().analyseCrossTraffic(route("straight", listOf(south, centre, north)), atMillis = weekdayMorning())
+        assertEquals(1, analysis.junctionCount)
+        assertEquals(CrossTrafficManoeuvre.STRAIGHT_ACROSS_BUSY_ROAD, analysis.passages.single().manoeuvre)
+    }
+
+    @Test fun mainRoadRightIntoSideRoadIsExempt() {
+        val analysis = network().analyseCrossTraffic(route("into-side", listOf(west, centre, south)), atMillis = weekdayMorning())
+        assertEquals(0, analysis.junctionCount)
+    }
+
+    @Test fun oneWayMainRoadExitIsExempt() {
+        val analysis = network(mainTags = ",\"oneway\":\"yes\"")
+            .analyseCrossTraffic(route("oneway", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, analysis.junctionCount)
+    }
+
+    @Test fun signalsControlAndExemptTheMappedApproach() {
+        val controlled = network(middleNodeTags = ",\"tags\":{\"highway\":\"traffic_signals\"}")
+            .analyseCrossTraffic(route("controlled", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, controlled.junctionCount)
+
+        val pedestrianOnly = network(middleNodeTags = ",\"tags\":{\"highway\":\"traffic_signals\",\"traffic_signals:vehicle\":\"no\"}")
+            .analyseCrossTraffic(route("pedestrian", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(1, pedestrianOnly.junctionCount)
+
+        val oppositeDirectionOnly = network(
+            middleNodeTags = ",\"tags\":{\"highway\":\"traffic_signals\",\"traffic_signals:direction\":\"backward\"}",
+        ).analyseCrossTraffic(route("opposite-signal", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(1, oppositeDirectionOnly.junctionCount)
+    }
+
+    @Test fun roundaboutAndQuietResidentialRoadsAreNotMarkedBusy() {
+        val residential = network(mainClass = "residential", minorClass = "residential")
+            .analyseCrossTraffic(route("quiet", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, residential.junctionCount)
+
+        val circle = network(mainClass = "secondary", middleNodeTags = ",\"tags\":{\"highway\":\"mini_roundabout\"}")
+            .analyseCrossTraffic(route("roundabout", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, circle.junctionCount)
+
+        val mappedCircular = network(mainTags = ",\"junction\":\"circular\"")
+            .analyseCrossTraffic(route("circular", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, mappedCircular.junctionCount)
+    }
+
+    @Test fun staggeredLeftOntoMainThenRightIntoSideRoadIsExempt() {
+        val a = Coordinates(52.0, -1.0012)
+        val b = Coordinates(52.0, -1.0)
+        val southB = Coordinates(51.9992, -1.0)
+        val northA = Coordinates(52.0008, -1.0012)
+        val data = OsmRouteJunctions(JsonParser.parseString("""
+            [
+              {"type":"node","id":1,"lat":52.0,"lon":-1.0024},
+              {"type":"node","id":2,"lat":${a.latitude},"lon":${a.longitude}},
+              {"type":"node","id":3,"lat":${b.latitude},"lon":${b.longitude}},
+              {"type":"node","id":4,"lat":52.0,"lon":-0.9988},
+              {"type":"node","id":5,"lat":${southB.latitude},"lon":${southB.longitude}},
+              {"type":"node","id":6,"lat":${northA.latitude},"lon":${northA.longitude}},
+              {"type":"way","id":10,"nodes":[1,2,3,4],"tags":{"highway":"secondary"}},
+              {"type":"way","id":20,"nodes":[5,3],"tags":{"highway":"residential"}},
+              {"type":"way","id":30,"nodes":[2,6],"tags":{"highway":"residential"}}
+            ]
+        """.trimIndent()).asJsonArray.map { it.asJsonObject })
+        val analysis = data.analyseCrossTraffic(route("staggered", listOf(southB, b, a, northA)), weekdayMorning())
+        assertEquals(0, analysis.junctionCount)
+    }
+
+    @Test fun mappedCentralReservationAllowsAStagedCrossing() {
+        val refuge = network(middleNodeTags = ",\"tags\":{\"central_reservation\":\"yes\"}")
+            .analyseCrossTraffic(route("staged", listOf(south, centre, east)), atMillis = weekdayMorning())
+        assertEquals(0, refuge.junctionCount)
+    }
+
+    @Test fun missingRouteTopologyIsMarkedUnavailableRatherThanCountedAsClear() {
+        val outside = route("outside", listOf(Coordinates(53.0, -1.0), Coordinates(53.001, -1.0)))
+        val analysis = network().analyseCrossTraffic(outside, atMillis = weekdayMorning())
+        assertFalse(analysis.dataAvailable)
+    }
+
+    @Test fun rushHourIncreasesTheFallbackWaitAndMeasuredResidentialFlowIsRequired() {
+        val model = CrossTrafficWaitModel(zone = ZoneId.of("Europe/London"))
+        val rush = model.estimate(1, "primary", 2, weekdayMorning(), 7.5, oneWay = false)
+        val night = model.estimate(1, "primary", 2, weekdayNight(), 7.5, oneWay = false)
+        assertTrue(rush.waitSeconds > night.waitSeconds)
+
+        assertFalse(model.isBusy(9, "residential", 2, weekdayMorning(), oneWay = false))
+        val observed = CrossTrafficWaitModel(
+            CrossTrafficVolumeProvider { id, at ->
+                if (id == 9L) CrossTrafficVolume(1_300.0, 1_300.0, at, TrafficVolumeKind.LIVE, "test sensor") else null
+            },
+            ZoneId.of("Europe/London"),
+        )
+        assertTrue(observed.isBusy(9, "residential", 2, weekdayMorning(), oneWay = false))
+    }
+
+    @Test fun freshHistoricalVolumeIsUsedAndStaleLiveVolumeFallsBack() {
+        val at = weekdayMorning()
+        val historical = CrossTrafficWaitModel(
+            CrossTrafficVolumeProvider { id, _ ->
+                if (id == 10L) CrossTrafficVolume(800.0, 700.0, at - 3 * 86_400_000L, TrafficVolumeKind.HISTORICAL, "licensed historic feed") else null
+            },
+            ZoneId.of("Europe/London"),
+        ).estimate(10, "secondary", 2, at, 7.5, oneWay = false)
+        assertEquals("licensed historic feed", historical.source)
+        assertTrue(historical.hasMeasuredFlow)
+
+        val stale = CrossTrafficWaitModel(
+            CrossTrafficVolumeProvider { _, _ -> CrossTrafficVolume(7_000.0, 7_000.0, at - 20 * 60_000L, TrafficVolumeKind.LIVE, "stale feed") },
+            ZoneId.of("Europe/London"),
+        ).estimate(10, "secondary", 2, at, 7.5, oneWay = false)
+        assertFalse(stale.hasMeasuredFlow)
+        assertEquals("road class, lane count and local time estimate", stale.source)
+    }
+
+    @Test fun strictDetourCapUsesExpectedCrossingWaitAndKeepsBaselineWhenExceeded() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0).copy(
+            crossTraffic = analysis(1, 150.0, 142.5),
+        )
+        val exactlyAtLimit = route("six", listOf(west, east), 1_502.5).copy(
+            crossTraffic = analysis(0, 0.0, 0.0),
+        )
+        val overLimit = route("over", listOf(west, north), 1_502.51).copy(
+            crossTraffic = analysis(0, 0.0, 0.0),
+        )
+        val ranked = CrossTrafficSelector.rank(
+            listOf(baseline, exactlyAtLimit, overLimit),
+            mapOf(baseline.id to baseline.crossTraffic!!, exactlyAtLimit.id to exactlyAtLimit.crossTraffic!!, overLimit.id to overLimit.crossTraffic!!),
+            CrossTrafficSettings(maximumExtraMinutes = 6),
+        )
+        assertEquals("six", ranked.first().id)
+        assertFalse(ranked.any { it.id == "over" })
+        assertEquals(1_502.5, ranked.first().estimatedDurationSeconds, 0.0)
+        assertEquals(360.0, ranked.first().crossTraffic!!.detourFromStandardSeconds!!, 0.0)
+    }
+
+    @Test fun rightTurnAvoidanceKeepsStandardWhenOnlyBetterOptionExceedsConfiguredLimit() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0).copy(crossTraffic = analysis(1, 60.0, 52.5))
+        val distant = route("distant", listOf(west, east), 1_420.0).copy(crossTraffic = analysis(0, 0.0, 0.0))
+        val ranked = CrossTrafficSelector.rank(
+            listOf(baseline, distant),
+            mapOf(baseline.id to baseline.crossTraffic!!, distant.id to distant.crossTraffic!!),
+            CrossTrafficSettings(maximumExtraMinutes = 6),
+        )
+        assertEquals("base", ranked.first().id)
+    }
+
+    @Test fun disabledPreferenceMissingDataAndNewTollDoNotForceARoute() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0).copy(crossTraffic = analysis(1, 60.0, 52.5))
+        val clean = route("clean", listOf(west, east), 1_010.0).copy(crossTraffic = analysis(0, 0.0, 0.0))
+        val map = mapOf(baseline.id to baseline.crossTraffic!!, clean.id to clean.crossTraffic!!)
+        assertEquals(listOf(baseline), CrossTrafficSelector.rank(
+            listOf(baseline, clean), map, CrossTrafficSettings(enabled = false), standard = listOf(baseline),
+        ))
+        assertEquals("base", CrossTrafficSelector.rank(
+            listOf(baseline, clean), emptyMap(), CrossTrafficSettings(), standard = listOf(baseline),
+        ).first().id)
+        assertEquals("base", CrossTrafficSelector.rank(
+            listOf(baseline, clean.copy(hasToll = true)), map + ("clean" to clean.crossTraffic!!),
+            CrossTrafficSettings(), standard = listOf(baseline), RoutingPreferences(),
+        ).first().id)
+    }
+
+    private fun analysis(count: Int, expected: Double, additional: Double) = CrossTrafficRouteAnalysis(
+        List(count) { index ->
+            CrossTrafficPassage(
+                nodeId = index.toLong(),
+                manoeuvre = CrossTrafficManoeuvre.RIGHT_FROM_MINOR,
+                mainRoadClass = "primary",
+                lanes = 2,
+                routeFraction = 0.5,
+                expectedWaitSeconds = if (count == 0) 0.0 else expected / count,
+                additionalSeconds = if (count == 0) 0.0 else additional / count,
+                trafficSource = "test",
+                confidence = CrossTrafficConfidence.MAPPED_ROAD_TOPOLOGY,
+            )
+        },
+    )
+
+    private fun weekdayMorning() = ZonedDateTime.of(2026, 11, 27, 8, 0, 0, 0, ZoneId.of("Europe/London")).toInstant().toEpochMilli()
+    private fun weekdayNight() = ZonedDateTime.of(2026, 11, 27, 23, 0, 0, 0, ZoneId.of("Europe/London")).toInstant().toEpochMilli()
+}

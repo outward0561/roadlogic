@@ -64,7 +64,8 @@ class RouteProgressTracker(private val route: RoutePlan) {
         val remaining = (geometryLengthMetres - alongMetres).coerceAtLeast(0.0)
         val fraction = alongMetres / geometryLengthMetres
         val duration = route.durationSeconds * remaining / geometryLengthMetres +
-            (route.signalDelay?.additionalSecondsRemaining(fraction) ?: 0.0)
+            (route.signalDelay?.additionalSecondsRemaining(fraction) ?: 0.0) +
+            (if (route.usesStockValhallaSpeeds) route.crossTraffic?.additionalSecondsRemaining(fraction) ?: 0.0 else 0.0)
         val nextIndex = route.maneuvers.indexOfFirst { maneuver ->
             cumulative[maneuver.beginShapeIndex] >= alongMetres - 3.0
         }

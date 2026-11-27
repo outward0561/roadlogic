@@ -34,7 +34,16 @@ class OsmJunctionRepository(context: Context) {
 
     suspend fun loadVisibleSignals(visible: OsmMapBounds) = mapSignals.load(visible)
 
-    suspend fun analyse(routes: List<RoutePlan>): Map<String, JunctionAnalysis> = withContext(Dispatchers.IO) {
+    suspend fun analyse(routes: List<RoutePlan>): Map<String, JunctionAnalysis> =
+        analyseRoutes(routes, includeCrossTraffic = false).mapValues { it.value.signals }
+
+    suspend fun analyseRoutes(
+        routes: List<RoutePlan>,
+        includeCrossTraffic: Boolean,
+        atMillis: Long = System.currentTimeMillis(),
+        volumeProvider: CrossTrafficVolumeProvider? = null,
+    ): Map<String, RouteJunctionAnalysis> = withContext(Dispatchers.IO) {
+        require(routes.isNotEmpty())
         val points = routes.flatMap { it.points }
         val bounds = OsmMapBounds(
             south = (floor(points.minOf { it.latitude } * 100) / 100 - 0.01).coerceAtLeast(-90.0),
@@ -49,15 +58,20 @@ class OsmJunctionRepository(context: Context) {
         }
         val endpoint = prefs.getString("endpoint", null) ?: bounds.defaultOverpassEndpoint()
         val box = "${bounds.south},${bounds.west},${bounds.north},${bounds.east}"
-        val dataset = analysisMutex.withLock { loadDataset(endpoint, box) }
+        val dataset = analysisMutex.withLock { loadDataset(endpoint, box, includeCrossTraffic) }
         routes.associate { route ->
             currentCoroutineContext().ensureActive()
-            route.id to dataset.analyse(route)
+            route.id to RouteJunctionAnalysis(
+                signals = dataset.analyse(route),
+                crossTraffic = if (includeCrossTraffic) dataset.analyseCrossTraffic(route, atMillis, volumeProvider)
+                    else CrossTrafficRouteAnalysis(emptyList(), dataAvailable = false),
+            )
         }
     }
 
-    private suspend fun loadDataset(endpoint: String, box: String): OsmRouteJunctions {
-        val file = File(cache, "route-junctions-v2-${box.hashCode()}-${endpoint.hashCode()}.json")
+    private suspend fun loadDataset(endpoint: String, box: String, includeCrossTraffic: Boolean): OsmRouteJunctions {
+        val version = if (includeCrossTraffic) "v3-cross" else "v2"
+        val file = File(cache, "route-junctions-$version-${box.hashCode()}-${endpoint.hashCode()}.json")
         val age = System.currentTimeMillis() - file.lastModified()
         val cached = if (file.isFile && age < OsmSignalLoader.MAX_CACHE_MS && file.length() <= OsmSignalLoader.MAX_BYTES) {
             runCatching { parse(AtomicFile(file).openRead().use { it.readBytes() }) }.getOrNull()
@@ -70,12 +84,20 @@ class OsmJunctionRepository(context: Context) {
         prefs.edit().putLong("nextRouteJunctionQuery", now + QUERY_INTERVAL_MS).apply()
 
         // Fetch only junctions, ways connected to them, and those ways' constituent nodes.
-        val query = "[out:json][timeout:10];" +
+        val query = "[out:json][timeout:15];" +
             "(node[highway=traffic_signals]($box);node[crossing=traffic_signals]($box);" +
             "node[highway=mini_roundabout]($box);)->.junctions;" +
             "way(bn.junctions)[highway]->.approaches;" +
             "way[junction=roundabout]($box)->.circles;" +
-            "(.junctions;.approaches;.circles;node(w.approaches);node(w.circles););out body;"
+            if (includeCrossTraffic) {
+                "way[highway~\"^(trunk|primary|secondary|tertiary)$\"]($box)->.busy;" +
+                    "node(w.busy)->.busy_nodes;" +
+                    "way(bn.busy_nodes)[highway]->.crossing_roads;" +
+                    "(.junctions;.approaches;.circles;.busy;.crossing_roads;" +
+                    "node(w.approaches);node(w.circles);node(w.busy);node(w.crossing_roads););out body;"
+            } else {
+                "(.junctions;.approaches;.circles;node(w.approaches);node(w.circles););out body;"
+            }
         try {
             val url = endpoint.toHttpUrl().newBuilder().addQueryParameter("data", query).build()
             require(url.isHttps)
@@ -96,7 +118,7 @@ class OsmJunctionRepository(context: Context) {
                     atomic.failWrite(output)
                     throw failure
                 }
-                cache.listFiles { entry -> entry.name.startsWith("route-junctions-v2-") && entry.extension == "json" }
+                cache.listFiles { entry -> entry.name.startsWith("route-junctions-") && entry.extension == "json" }
                     ?.sortedByDescending { it.lastModified() }?.drop(16)?.forEach { it.delete() }
             }
             return dataset
@@ -120,8 +142,13 @@ class OsmJunctionRepository(context: Context) {
 
     private companion object {
         const val QUERY_INTERVAL_MS = 60_000L
-        val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
+        val client = OkHttpClient.Builder().callTimeout(22, TimeUnit.SECONDS).build()
     }
 }
+
+data class RouteJunctionAnalysis(
+    val signals: JunctionAnalysis,
+    val crossTraffic: CrossTrafficRouteAnalysis,
+)
 
 internal class JunctionDataUnavailable(val reason: String) : Exception(reason)

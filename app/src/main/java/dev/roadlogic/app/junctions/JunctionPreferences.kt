@@ -11,6 +11,8 @@ data class JunctionSettings(
     val defaultWaitSeconds: Int = DEFAULT_WAIT_SECONDS,
     val useStockValhallaSpeeds: Boolean = false,
     val learnWaits: Boolean = false,
+    val avoidCrossTraffic: Boolean = true,
+    val crossTrafficMaximumExtraMinutes: Int = CrossTrafficSettings.DEFAULT_MAX_EXTRA_MINUTES,
 ) {
     companion object {
         // E(wait) = P(red) × E(wait | red). Both inputs are modelling assumptions.

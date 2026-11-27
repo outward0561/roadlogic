@@ -11,3 +11,5 @@
 9. Complete accessibility, performance, privacy, release, and installation work. Assess Android Auto separately.
 
 Junction preferences: initial conservative implementation with bounded cached Overpass acquisition, topology-gated estimates, 15-second signal scoring, capped roundabout reward and absolute detour filtering. See JUNCTION_PREFERENCES.md for supported cases and outstanding matching/testing work. Build and deterministic selector tests pass; full feature remains in progress.
+
+Cross-traffic avoidance: current implementation matches route geometry to connected OSM road arms, estimates gap waits from road class, lanes and local time-of-week, and caps realistic detours at a configurable six minutes by default. Topology/selector fixtures pass locally. Full Android build, route-preview validation, and live licensed traffic-flow integration remain outstanding. The current TfL feed reports disruptions and closures only.

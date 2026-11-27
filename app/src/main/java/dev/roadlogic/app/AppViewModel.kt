@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import dev.roadlogic.app.junctions.JunctionDataUnavailable
 import dev.roadlogic.app.junctions.JunctionSelector
 import dev.roadlogic.app.junctions.JunctionSettings
+import dev.roadlogic.app.junctions.CrossTrafficSettings
+import dev.roadlogic.app.junctions.CrossTrafficSelector
 import dev.roadlogic.app.junctions.SignalWaitRecorder
 import dev.roadlogic.app.junctions.SignalWaitStore
 import dev.roadlogic.app.navigation.NavigationProgress
@@ -62,6 +64,10 @@ class AppViewModel(context: Context) : ViewModel() {
             .coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS),
         useStockValhallaSpeeds = junctionPrefs.getBoolean("useStockValhallaSpeeds", false),
         learnWaits = junctionPrefs.getBoolean("learnWaits", false),
+        avoidCrossTraffic = junctionPrefs.getBoolean("avoidCrossTraffic", true),
+        crossTrafficMaximumExtraMinutes = junctionPrefs.getInt(
+            "crossTrafficMaximumExtraMinutes", CrossTrafficSettings.DEFAULT_MAX_EXTRA_MINUTES,
+        ).coerceIn(0, CrossTrafficSettings.MAX_EXTRA_MINUTES),
     ))
 
     fun setJunctionSettings(value: JunctionSettings) {
@@ -74,6 +80,8 @@ class AppViewModel(context: Context) : ViewModel() {
             .putInt("defaultWaitSeconds", value.defaultWaitSeconds)
             .putBoolean("useStockValhallaSpeeds", value.useStockValhallaSpeeds)
             .putBoolean("learnWaits", value.learnWaits)
+            .putBoolean("avoidCrossTraffic", value.avoidCrossTraffic)
+            .putInt("crossTrafficMaximumExtraMinutes", value.crossTrafficMaximumExtraMinutes)
             .apply()
     }
 
@@ -82,6 +90,8 @@ class AppViewModel(context: Context) : ViewModel() {
         signalWaitStore.clear()
         previewJunctionSettings = null
         requestedJunctionSettings = null
+        previewCrossTrafficSettings = null
+        requestedCrossTrafficSettings = null
     }
 
     private val locationRepository = LocationRepository.getInstance(context)
@@ -115,6 +125,8 @@ class AppViewModel(context: Context) : ViewModel() {
     private var routeRequestId = 0
     private var requestedJunctionSettings: JunctionSettings? = null
     private var previewJunctionSettings: JunctionSettings? = null
+    private var requestedCrossTrafficSettings: CrossTrafficSettings? = null
+    private var previewCrossTrafficSettings: CrossTrafficSettings? = null
 
     val destination = mutableDestination.asStateFlow()
     val destinationLabel = mutableDestinationLabel.asStateFlow()
@@ -290,12 +302,19 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun refreshRoutePreviewAfterSettings() {
+        val crossTraffic = crossTrafficSettings()
         if (mutableNavigationMode.value == NavigationMode.NONE &&
             (mutableRoutes.value != null || mutableRouting.value) &&
-            junctionSettings.value != (if (mutableRouting.value) requestedJunctionSettings else previewJunctionSettings)) {
+            (junctionSettings.value != (if (mutableRouting.value) requestedJunctionSettings else previewJunctionSettings) ||
+                crossTraffic != (if (mutableRouting.value) requestedCrossTrafficSettings else previewCrossTrafficSettings))) {
             calculateRoute()
         }
     }
+
+    private fun crossTrafficSettings() = CrossTrafficSettings(
+        enabled = junctionSettings.value.avoidCrossTraffic,
+        maximumExtraMinutes = junctionSettings.value.crossTrafficMaximumExtraMinutes,
+    )
 
     fun calculateRoute(originOverride: Coordinates? = null) {
         calculateRouteWithPreferences(originOverride, settings.value.routingPreferences)
@@ -315,7 +334,9 @@ class AppViewModel(context: Context) : ViewModel() {
         routingJob?.cancel()
         val requestId = ++routeRequestId
         val junctionOptions = junctionSettings.value
+        val crossTrafficOptions = crossTrafficSettings()
         requestedJunctionSettings = junctionOptions
+        requestedCrossTrafficSettings = crossTrafficOptions
         routingJob = viewModelScope.launch {
             mutableRouting.value = true
             mutableRouteError.value = null
@@ -323,7 +344,7 @@ class AppViewModel(context: Context) : ViewModel() {
             try {
                 val engine: RoutingEngine = ValhallaRoutingEngine(
                     settings.value.routingServerUrl,
-                    trafficLightAware = junctionOptions.enabled,
+                    trafficLightAware = junctionOptions.enabled || crossTrafficOptions.enabled,
                     useStockValhallaSpeeds = junctionOptions.useStockValhallaSpeeds,
                 )
                 val candidates = engine.calculate(origin, destination, preferences = preferences)
@@ -365,28 +386,78 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)
-                val junctionRanked = if (junctionOptions.enabled) {
-                    val eligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
-                    if (eligible.isEmpty()) standard else try {
-                        val analyses = junctionRepository.analyse(eligible)
-                        JunctionSelector.rank(routesForScoring, analyses, junctionOptions, standard, preferences) { approach, arrival ->
+                val analysisSettings = if (crossTrafficOptions.enabled) {
+                    junctionOptions.copy(extraMinutes = maxOf(junctionOptions.extraMinutes, crossTrafficOptions.maximumExtraMinutes))
+                } else junctionOptions
+                val analysisRoutes = when {
+                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, analysisSettings, preferences)
+                    crossTrafficOptions.enabled -> standard
+                    else -> emptyList()
+                }
+                val selectedRoutes = if (analysisRoutes.isEmpty()) standard else try {
+                    val analyses = junctionRepository.analyseRoutes(
+                        analysisRoutes,
+                        includeCrossTraffic = crossTrafficOptions.enabled,
+                    )
+                    val signalRanked = if (junctionOptions.enabled) {
+                        JunctionSelector.rank(
+                            routesForScoring,
+                            analyses.mapValues { it.value.signals },
+                            analysisSettings,
+                            standard,
+                            preferences,
+                        ) { approach, arrival ->
                             signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
                         }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        val reason = (failure as? JunctionDataUnavailable)?.reason ?: "junction estimates were unavailable"
-                        val standardWithinLimit = eligible.firstOrNull { it.points == standard.first().points }
-                            ?: eligible.first()
-                        (listOf(standardWithinLimit) + eligible.filter { it.id != standardWithinLimit.id }).map {
-                            it.copy(selectionReason = "Signal delay unavailable because $reason. Showing the router's estimate.")
+                    } else standard
+                    if (crossTrafficOptions.enabled) {
+                        CrossTrafficSelector.rank(
+                            signalRanked,
+                            analyses.mapValues { it.value.crossTraffic },
+                            crossTrafficOptions,
+                            standard,
+                            preferences,
+                        )
+                    } else signalRanked
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val reason = (failure as? JunctionDataUnavailable)?.reason ?: "OpenStreetMap junction data was unavailable"
+                    val eligible = if (junctionOptions.enabled) {
+                        JunctionSelector.eligibleRoutes(routesForScoring, analysisSettings, preferences)
+                    } else standard
+                    val signalFallback = if (junctionOptions.enabled && crossTrafficOptions.enabled) {
+                        val signalEligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
+                        try {
+                            val signalAnalyses = junctionRepository.analyse(signalEligible)
+                            JunctionSelector.rank(routesForScoring, signalAnalyses, junctionOptions, standard, preferences) { approach, arrival ->
+                                signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
                         }
+                    } else null
+                    val fallbackRoutes = signalFallback ?: eligible.let { available ->
+                        val standardWithinLimit = available.firstOrNull { it.points == standard.firstOrNull()?.points }
+                            ?: available.firstOrNull()
+                        if (standardWithinLimit == null) standard else
+                            listOf(standardWithinLimit) + available.filter { it.id != standardWithinLimit.id }
                     }
-                } else standard
-                val bundle = candidates.copy(routes = junctionRanked)
+                    fallbackRoutes.map { route ->
+                        route.copy(selectionReason = if (crossTrafficOptions.enabled) {
+                            "Cross-traffic analysis unavailable because $reason; using the standard route preferences."
+                        } else {
+                            "Signal analysis unavailable because $reason; showing Valhalla's route estimate."
+                        })
+                    }
+                }
+                val bundle = candidates.copy(routes = selectedRoutes)
                 if (requestId != routeRequestId) return@launch
                 mutableRoutes.value = bundle
                 previewJunctionSettings = junctionOptions
+                previewCrossTrafficSettings = crossTrafficOptions
                 mutableRouteTrafficState.value = trafficState
                 mutableRouteIndex.value = 0
                 if (mutableNavigationMode.value == NavigationMode.GPS) {

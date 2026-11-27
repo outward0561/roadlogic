@@ -3,6 +3,10 @@ package dev.roadlogic.app.navigation
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.junctions.MappedSignal
 import dev.roadlogic.app.junctions.RouteSignalDelay
+import dev.roadlogic.app.junctions.CrossTrafficConfidence
+import dev.roadlogic.app.junctions.CrossTrafficManoeuvre
+import dev.roadlogic.app.junctions.CrossTrafficPassage
+import dev.roadlogic.app.junctions.CrossTrafficRouteAnalysis
 import dev.roadlogic.app.junctions.SignalWaitEstimate
 import dev.roadlogic.app.routing.RouteManeuver
 import dev.roadlogic.app.routing.RoutePlan
@@ -77,6 +81,27 @@ class RouteProgressTrackerTest {
         val before = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.25))
         val after = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.75))
         assertEquals(58.0, before.durationRemainingSeconds, 0.05)
+        assertEquals(15.0, after.durationRemainingSeconds, 0.05)
+    }
+
+    @Test fun remainingEtaIncludesOnlyUpcomingCrossTrafficWaits() {
+        val estimate = CrossTrafficRouteAnalysis(
+            listOf(CrossTrafficPassage(
+                nodeId = 42,
+                manoeuvre = CrossTrafficManoeuvre.RIGHT_FROM_MINOR,
+                mainRoadClass = "primary",
+                lanes = 2,
+                routeFraction = 0.5,
+                expectedWaitSeconds = 40.0,
+                additionalSeconds = 32.5,
+                trafficSource = "fixture",
+                confidence = CrossTrafficConfidence.MAPPED_ROAD_TOPOLOGY,
+            )),
+        )
+        val tracker = RouteProgressTracker(route.copy(usesStockValhallaSpeeds = true, crossTraffic = estimate))
+        val before = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.25))
+        val after = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.75))
+        assertEquals(77.5, before.durationRemainingSeconds, 0.05)
         assertEquals(15.0, after.durationRemainingSeconds, 0.05)
     }
 

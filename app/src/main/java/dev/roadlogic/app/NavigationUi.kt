@@ -118,6 +118,20 @@ fun RoutePanel(
             Text("Includes waits learned from your recent GPS journeys.", style = MaterialTheme.typography.labelSmall)
         }
     }
+    route.crossTraffic?.takeIf { it.dataAvailable }?.let { crossTraffic ->
+        Text(
+            "${crossTraffic.junctionCount} estimated busy-road crossing${if (crossTraffic.junctionCount == 1) "" else "s"} · ${formatSignalWait(crossTraffic.expectedWaitSeconds)} expected waiting · ${formatCrossTrafficDetour(crossTraffic.detourFromStandardSeconds)}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (route.usesStockValhallaSpeeds && crossTraffic.additionalSeconds > 0.0) {
+            Text("Includes ${formatSignalWait(crossTraffic.additionalSeconds)} beyond Valhalla's generic turn allowance.",
+                style = MaterialTheme.typography.labelSmall)
+        }
+        if (crossTraffic.uncertainJunctions > 0) {
+            Text("${crossTraffic.uncertainJunctions} nearby junctions could not be matched confidently.",
+                style = MaterialTheme.typography.labelSmall)
+        }
+    }
     if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
     if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,6 +144,10 @@ fun RoutePanel(
                             Text("Route ${index + 1} · ${formatDuration(alternative.estimatedDurationSeconds)}")
                             alternative.signalDelay?.let {
                                 Text("${it.junctionCount} signals · ${formatSignalWait(it.expectedSeconds)} wait",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                            alternative.crossTraffic?.takeIf { it.dataAvailable }?.let {
+                                Text("${it.junctionCount} busy-road crossings · ${formatSignalWait(it.expectedWaitSeconds)} wait · ${formatCrossTrafficDetour(it.detourFromStandardSeconds)}",
                                     style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -333,6 +351,11 @@ fun formatDuration(seconds: Double): String {
 private fun formatSignalWait(seconds: Double): String {
     val total = seconds.roundToInt().coerceAtLeast(0)
     return if (total >= 60) "${total / 60} min ${total % 60} sec" else "$total sec"
+}
+
+private fun formatCrossTrafficDetour(seconds: Double?): String {
+    if (seconds == null || kotlin.math.abs(seconds) < 30.0) return "standard time"
+    return if (seconds > 0.0) "+${formatDuration(seconds)}" else "${formatDuration(-seconds)} quicker"
 }
 
 fun formatArrival(epochMillis: Long): String = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)

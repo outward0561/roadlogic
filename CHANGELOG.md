@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 — Left-hand-traffic cross-traffic avoidance
+
+- Reverted the unmerged per-trip main-road/right-turn options and based this work on the last main-branch commit.
+- Added topology-based detection for right turns out of minor roads onto busy two-way roads and straight crossings of busy roads with opposing traffic.
+- Added exemptions for mapped vehicle signals, one-way roads, roundabouts, mini-roundabouts, and explicitly mapped central reservations; residential streets are not assumed busy by class alone.
+- Added a local road-class/lane/time-of-week gap-wait model, optional directional live/historical volume interface, configurable detour cap, settings controls, and route comparison details.
+- Added 14 deterministic tests for routing, topology, exemptions, dynamic flow, detour limits, and remaining ETA. Full Android CI validation is pending.
+- No live traffic-volume or congestion-charge boundary provider is configured; the existing TfL feed remains incidents/closures only.
+
 ## Unreleased — local Photon destination search
 
 - Added a configurable Photon geocoder provider, debounced UK place/address/postcode suggestions, result selection, and retryable unavailable state.

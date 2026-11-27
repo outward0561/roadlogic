@@ -2,6 +2,7 @@ package dev.roadlogic.app.routing
 
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.junctions.RouteSignalDelay
+import dev.roadlogic.app.junctions.CrossTrafficRouteAnalysis
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 
 data class RouteManeuver(
@@ -59,8 +60,14 @@ data class RoutePlan(
     val cost: RouteCost? = null,
     val usesStockValhallaSpeeds: Boolean = false,
     val signalDelay: RouteSignalDelay? = null,
+    val crossTraffic: CrossTrafficRouteAnalysis? = null,
 ) {
-    val estimatedDurationSeconds get() = durationSeconds + (signalDelay?.additionalSeconds ?: 0.0)
+    val estimatedDurationSeconds get() = durationSeconds +
+        (signalDelay?.additionalSeconds ?: 0.0) +
+        (if (usesStockValhallaSpeeds) crossTraffic?.additionalSeconds ?: 0.0 else 0.0)
+    /** Adds modeled junction waits for route comparison and the configured detour cap. */
+    val realisticDurationSeconds get() = durationSeconds +
+        (signalDelay?.additionalSeconds ?: 0.0) + (crossTraffic?.additionalSeconds ?: 0.0)
 }
 
 data class RouteBundle(val routes: List<RoutePlan>) {
