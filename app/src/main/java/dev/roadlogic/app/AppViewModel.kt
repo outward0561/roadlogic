@@ -386,11 +386,11 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)
-                val analysisSettings = if (crossTrafficOptions.enabled) {
+                val analysisWindowSettings = if (crossTrafficOptions.enabled) {
                     junctionOptions.copy(extraMinutes = maxOf(junctionOptions.extraMinutes, crossTrafficOptions.maximumExtraMinutes))
                 } else junctionOptions
                 val analysisRoutes = when {
-                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, analysisSettings, preferences)
+                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, analysisWindowSettings, preferences)
                     crossTrafficOptions.enabled -> standard
                     else -> emptyList()
                 }
@@ -401,9 +401,9 @@ class AppViewModel(context: Context) : ViewModel() {
                     )
                     val signalRanked = if (junctionOptions.enabled) {
                         JunctionSelector.rank(
-                            routesForScoring,
+                            analysisRoutes,
                             analyses.mapValues { it.value.signals },
-                            analysisSettings,
+                            junctionOptions,
                             standard,
                             preferences,
                         ) { approach, arrival ->
@@ -411,11 +411,20 @@ class AppViewModel(context: Context) : ViewModel() {
                         }
                     } else standard
                     if (crossTrafficOptions.enabled) {
+                        val crossCandidates = if (junctionOptions.enabled) {
+                            JunctionSelector.annotateRoutes(
+                                analysisRoutes,
+                                analyses.mapValues { it.value.signals },
+                                junctionOptions,
+                            ) { approach, arrival ->
+                                signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
+                            } ?: signalRanked
+                        } else analysisRoutes
                         CrossTrafficSelector.rank(
-                            signalRanked,
+                            crossCandidates,
                             analyses.mapValues { it.value.crossTraffic },
                             crossTrafficOptions,
-                            standard,
+                            signalRanked,
                             preferences,
                         )
                     } else signalRanked
@@ -424,7 +433,7 @@ class AppViewModel(context: Context) : ViewModel() {
                 } catch (failure: Exception) {
                     val reason = (failure as? JunctionDataUnavailable)?.reason ?: "OpenStreetMap junction data was unavailable"
                     val eligible = if (junctionOptions.enabled) {
-                        JunctionSelector.eligibleRoutes(routesForScoring, analysisSettings, preferences)
+                        JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
                     } else standard
                     val signalFallback = if (junctionOptions.enabled && crossTrafficOptions.enabled) {
                         val signalEligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)

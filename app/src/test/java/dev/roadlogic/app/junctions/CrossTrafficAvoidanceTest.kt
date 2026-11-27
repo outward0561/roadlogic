@@ -212,6 +212,36 @@ class CrossTrafficAvoidanceTest {
         ).first().id)
     }
 
+    @Test fun crossTrafficRankingKeepsTheRouteAlreadySelectedForSignalWaitsWhenRiskIsEqual() {
+        val faster = route("fast", listOf(south, centre, east), 1_000.0)
+        val signalPreferred = route("signal", listOf(west, centre, north), 1_200.0)
+        val signals = mapOf(
+            faster.id to JunctionAnalysis(
+                List(20) { index -> MappedSignal(SignalApproach(index.toLong(), 10, true), (index + 1.0) / 21, 1) },
+                0,
+            ),
+            signalPreferred.id to JunctionAnalysis(emptyList(), 0),
+        )
+        val signalRanked = JunctionSelector.rank(
+            listOf(faster, signalPreferred),
+            signals,
+            JunctionSettings(),
+            standard = listOf(faster),
+        )
+        assertEquals("signal", signalRanked.first().id)
+
+        val candidates = JunctionSelector.annotateRoutes(listOf(faster, signalPreferred), signals, JunctionSettings())!!
+        val noCrossings = mapOf(faster.id to analysis(0, 0.0, 0.0), signalPreferred.id to analysis(0, 0.0, 0.0))
+        val finalRoutes = CrossTrafficSelector.rank(
+            candidates,
+            noCrossings,
+            CrossTrafficSettings(),
+            standard = signalRanked,
+        )
+
+        assertEquals("signal", finalRoutes.first().id)
+    }
+
     private fun analysis(count: Int, expected: Double, additional: Double) = CrossTrafficRouteAnalysis(
         List(count) { index ->
             CrossTrafficPassage(

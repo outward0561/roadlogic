@@ -78,22 +78,7 @@ object JunctionSelector {
         if (!settings.enabled) return standard
         val eligible = eligibleRoutes(routes, settings, preferences)
         if (eligible.isEmpty() || eligible.any { it.id !in analyses }) return standard
-        val fallback = settings.defaultWaitSeconds.coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS).toDouble()
-        val adjusted = eligible.map { route ->
-            val junctions = analyses.getValue(route.id)
-            var extraSoFar = 0.0
-            val waits = junctions.passages.sortedBy { it.routeFraction }.map { signal ->
-                val arrival = departureMillis + ((route.durationSeconds * signal.routeFraction + extraSoFar) * 1000).toLong()
-                val learned = if (settings.learnWaits) signal.approach?.let { learnedWait(it, arrival) } else null
-                val expected = learned ?: fallback
-                val extra = if (route.usesStockValhallaSpeeds) {
-                    (expected - VALHALLA_SIGNAL_SECONDS * signal.valhallaSignalNodes).coerceAtLeast(0.0)
-                } else 0.0
-                extraSoFar += extra
-                SignalWaitEstimate(signal, expected, extra, learned != null)
-            }
-            route.copy(signalDelay = RouteSignalDelay(waits, junctions.uncertain))
-        }
+        val adjusted = annotateRoutes(eligible, analyses, settings, departureMillis, learnedWait) ?: return standard
 
         val ranked = adjusted.sortedWith(
             compareBy<RoutePlan> { it.estimatedDurationSeconds }
@@ -102,6 +87,7 @@ object JunctionSelector {
         )
         val baseline = adjusted.firstOrNull { it.points == standard.firstOrNull()?.points } ?: adjusted.first()
         val usesModel = baseline.usesStockValhallaSpeeds
+        val fallback = settings.defaultWaitSeconds.coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS).toDouble()
         // Treat unmatched signals as potential waits when deciding to switch away from the standard route.
         val chosen = if (!usesModel) baseline else ranked.firstOrNull { candidate ->
             val extraUncertain = candidate.signalDelay!!.uncertainJunctions * fallback
@@ -121,6 +107,33 @@ object JunctionSelector {
                 route.id != baseline.id -> "Recommended after comparing estimated journey times with signal delays."
                 else -> "No alternative had a reliably lower estimate."
             })
+        }
+    }
+
+    /** Attach signal-wait estimates without applying this preference's detour limit or ranking. */
+    fun annotateRoutes(
+        routes: List<RoutePlan>,
+        analyses: Map<String, JunctionAnalysis>,
+        settings: JunctionSettings,
+        departureMillis: Long = System.currentTimeMillis(),
+        learnedWait: (SignalApproach, Long) -> Double? = { _, _ -> null },
+    ): List<RoutePlan>? {
+        if (routes.any { it.id !in analyses }) return null
+        val fallback = settings.defaultWaitSeconds.coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS).toDouble()
+        return routes.map { route ->
+            val junctions = analyses.getValue(route.id)
+            var extraSoFar = 0.0
+            val waits = junctions.passages.sortedBy { it.routeFraction }.map { signal ->
+                val arrival = departureMillis + ((route.durationSeconds * signal.routeFraction + extraSoFar) * 1000).toLong()
+                val learned = if (settings.learnWaits) signal.approach?.let { learnedWait(it, arrival) } else null
+                val expected = learned ?: fallback
+                val extra = if (route.usesStockValhallaSpeeds) {
+                    (expected - VALHALLA_SIGNAL_SECONDS * signal.valhallaSignalNodes).coerceAtLeast(0.0)
+                } else 0.0
+                extraSoFar += extra
+                SignalWaitEstimate(signal, expected, extra, learned != null)
+            }
+            route.copy(signalDelay = RouteSignalDelay(waits, junctions.uncertain))
         }
     }
 }
