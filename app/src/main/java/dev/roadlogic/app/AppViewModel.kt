@@ -386,11 +386,14 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)
-                val analysisWindowSettings = if (crossTrafficOptions.enabled) {
-                    junctionOptions.copy(extraMinutes = maxOf(junctionOptions.extraMinutes, crossTrafficOptions.maximumExtraMinutes))
-                } else junctionOptions
                 val analysisRoutes = when {
-                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, analysisWindowSettings, preferences)
+                    junctionOptions.enabled && crossTrafficOptions.enabled -> JunctionSelector.routesForAnalysis(
+                        routesForScoring,
+                        junctionOptions.extraMinutes.coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES) +
+                            crossTrafficOptions.maximumExtraMinutes,
+                        preferences,
+                    )
+                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
                     crossTrafficOptions.enabled -> standard
                     else -> emptyList()
                 }

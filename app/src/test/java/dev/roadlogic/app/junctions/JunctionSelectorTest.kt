@@ -88,6 +88,16 @@ class JunctionSelectorTest {
         assertEquals(listOf("a", "b"), eligible.map { it.id })
     }
 
+    @Test fun analysisPoolCanIncludeCrossTrafficDetourWithoutIncreasingSignalPreferenceLimit() {
+        val routes = listOf(route("base", 1000.0), route("six-minute", 1360.0, 0.001))
+        val analysisPool = JunctionSelector.routesForAnalysis(routes, maximumAdditionalMinutes = 11)
+        assertEquals(listOf("base", "six-minute"), analysisPool.map { it.id })
+
+        val signals = mapOf("base" to junctions(0), "six-minute" to junctions(0))
+        val signalRanked = JunctionSelector.rank(analysisPool, signals, JunctionSettings(), standard = listOf(routes.first()))
+        assertEquals(listOf("base"), signalRanked.map { it.id })
+    }
+
     @Test fun learnedWaitUsesPredictedArrivalAtTheSignal() {
         val route = route("only", 120.0)
         val start = 1_000_000L
