@@ -104,3 +104,11 @@ Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlo
 - Show expected signal junctions and total signal wait for each candidate route.
 - Compare adjusted ETAs within a five-minute limit on the original Valhalla times. Credit the signal time already estimated in stock Valhalla.
 - Add configurable expected waits with a 15-second default, and optional local GPS learning by approach, time and weekday.
+
+## 0.1.6 — Historic crossing flow and offline zone warnings
+
+- Added a keyless DfT count-point index and bounded raw-count lookups, matched locally to nearby OSM roads by road number, geometry and direction.
+- Cache DfT records locally and use recent matching weekday/hour surveys when available; otherwise retain the existing road-class/time estimate. This source is historical, not live.
+- Bundled licensed official and OSM charging/clean-air polygons for offline map outlines and selected-route entry warnings. Zone warnings do not estimate vehicle-specific charges or change the route.
+- Added source/licence documentation, a repeatable boundary-import tool, and parser, matching, freshness, and polygon tests.
+- CI run 45936546988 passed 105 JVM tests and 28 Android emulator tests (zero failures/errors; one optional skip per suite), assembled the APK, and uploaded it as artifact 15170986741. Physical-device rendering and driving validation remain pending.

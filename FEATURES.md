@@ -4,11 +4,11 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | [CI run 45926494082](https://github.com/outward0561/roadlogic/actions/runs/45926494082): 93 JVM tests and 28 Android emulator tests, zero failures, one optional skip in each suite; `assembleDebug` produced the APK |
+| Android project and debug APK | Tested | [CI run 45936546988](https://github.com/outward0561/roadlogic/actions/runs/45936546988): 105 JVM tests and 28 Android emulator tests, zero failures/errors, one optional skip in each suite; `assembleDebug` produced and uploaded the APK |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
-| UK place, address, and postcode search through local Photon | Implemented, unverified | GeoJSON and HTTP provider tests pass; local database import and on-device selection still need validation |
+| UK place, address, and postcode search through public Photon and Postcodes.io | Implemented, unverified | Provider and HTTP tests pass; on-device selection still needs validation; no local server is required |
 | Dark/light/system settings | Implemented, unverified | Persistence and UI check pending |
 | Valhalla HTTP routing and alternatives | Tested | Live Valhalla 3.9.1 test passed with Fastest, Balanced, Main Roads, and `auto_shorter` profiles |
 | Route display, GPS progress, and simulation UI | Implemented, unverified | APK builds; device UI check pending |
@@ -25,13 +25,13 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Signal delay estimates and ETA adjustment | Tested | Configurable waits, Valhalla overlap credit, candidate ranking and remaining ETA covered by tests. Replayed real Valhalla and OSM responses. [Build and test run](https://github.com/outward0561/roadlogic/actions/runs/45915936384) |
 | GPS learning for signal waits | Implemented, unverified | The observation and estimation logic passed fixture tests. Validation with real driving observations is pending. |
 | Avoid traffic lights in route previews | Tested | Junction matching and ranking regressions passed. A replay of live Valhalla and OSM responses selected a route with 7 estimated signal junctions instead of 13. [Android build and test run](https://github.com/outward0561/roadlogic/actions/runs/45913284733) |
-| Left-hand-traffic cross-traffic avoidance | Implemented, unverified | OSM topology scoring remains intact. DfT historic raw-count matching is added with directional road matching, hourly/weekday selection, local cache and fallback; new parser, matcher and estimator tests still need a passing CI run. Live volume feeds and driving-side detection remain out of scope. |
-| Offline charging and clean-air zone outlines and route warnings | Implemented, unverified | Bundled official and OSM polygons render beneath the route and selected-route intersections warn before guidance. No automatic avoidance or vehicle eligibility claim. Geometry tests and debug build need a passing CI run; Edinburgh and Portsmouth are not in the current boundary bundle. |
+| Left-hand-traffic cross-traffic avoidance | Tested | [CI run 45936546988](https://github.com/outward0561/roadlogic/actions/runs/45936546988): DfT raw-count parsing, direction/road matching, survey freshness, estimation and fallback tests pass. Live volume feeds and driving-side detection remain out of scope. |
+| Offline charging and clean-air zone outlines and route warnings | Tested | [CI run 45936546988](https://github.com/outward0561/roadlogic/actions/runs/45936546988): bundled polygons, holes, boundary matching and route-warning tests pass. No automatic avoidance or vehicle eligibility claim; Edinburgh and Portsmouth are not included. |
 | Restore saved signal markers after restart | Implemented, unverified | Latest eight loaded map areas are saved to a private atomic snapshot and restored at app start. Version 0.1.2 builds in [CI run 43289259523](https://github.com/outward0561/roadlogic/actions/runs/43289259523); an on-device relaunch check remains. |
 | Map signal download/cache on Android | Tested | 14 deterministic Android 10 emulator tests and debug build passed in [CI run 43279061794](https://github.com/outward0561/roadlogic/actions/runs/43279061794). Includes reproduction of the old parser failure. One bounded tile per request; public-service availability and phone rendering remain unverified. |
 | Camera and road-feature alerts | Not started | Phase 7 |
 | Offline maps and routing | Not started | Phase 8; neither is currently provided |
-| Saved places, search history, and offline search | Not started | Phase 8; search history is intentionally not stored by local Photon search |
+| Saved places, full search history, and offline geocoding | Not started | Recent selected destinations are available locally; full offline address search is not provided |
 
 Public search update: Photon defaults to https://photon.komoot.io for light personal/development use; no geocoding server is required. Complete UK postcodes use Postcodes.io without a key. An optional Geoapify key can be saved in Settings. Public services have no guaranteed availability. Recent selected destinations are stored locally and shown on reopening the app. Local Photon setup is optional. Valhalla routing configuration remains unchanged. Nearby ranking, partial postcode suggestions, configurable result limits, and expanded failure/selection integration tests remain outstanding.
 

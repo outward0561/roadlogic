@@ -1,6 +1,6 @@
 # RoadLogic — Project Meridian
 
-RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current app displays an online MapLibre map, obtains location with permission, accepts map, coordinate, and Photon place-search destinations, calculates Valhalla routes, shows route alternatives, and tracks GPS or simulated progress with visual turn instructions. Lane diagrams appear when reliable lane data is present; speed-adaptive timing is implemented and under test. An optional TfL integration can show London disruption reports and closures while planning a route. It does not provide live traffic speeds, so route times remain Valhalla estimates. Offline route calculation is not available yet.
+RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current app displays an online MapLibre map, obtains location with permission, accepts map, coordinate, and Photon place-search destinations, calculates Valhalla routes, shows route alternatives, and tracks GPS or simulated progress with visual turn instructions. Lane diagrams appear when reliable lane data is present; speed-adaptive timing is implemented and under test. An optional TfL integration can show London disruption reports and closures while planning a route. DfT historic counts can inform cross-traffic estimates where mapped road and survey data match. Offline charging and clean-air zone outlines are also available. The app has no live traffic speeds or offline route calculation, so route times remain Valhalla estimates unless otherwise stated.
 
 ## Build
 
@@ -16,9 +16,9 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successf
 
 Start Valhalla using the instructions in [backend/valhalla/README.md](backend/valhalla/README.md). In the Android emulator, the default endpoint `http://10.0.2.2:8002` reaches the host router. On a physical device, set a reachable development endpoint in Settings. Route requests send origin and destination coordinates to that endpoint. The app queries several Valhalla costing profiles and ranks geometrically distinct results by the selected routing mode. GPS navigation uses a location foreground service for screen-off operation; this still needs device validation.
 
-## Local place search
+## Place search
 
-Start the self-hosted Photon geocoder using [backend/photon/README.md](backend/photon/README.md). On first start it downloads and imports an official British Isles dataset (about 1 GB compressed). The Android emulator uses `http://10.0.2.2:2322`; configure a reachable LAN URL in Settings when testing on a phone. Search requests send the typed text to the configured Photon server without GPS location bias. Search needs network access to that server; map selection and coordinate entry remain available without it.
+Address and place search uses the public Photon API at `https://photon.komoot.io`; complete UK postcodes can use Postcodes.io. No geocoding server or API key is required. Public services have no availability guarantee and should be used within their fair-use limits. Map selection and saved recent destinations remain available when search services are unavailable. An optional local Photon development setup is documented in [backend/photon/README.md](backend/photon/README.md).
 
 ## Data and privacy
 
