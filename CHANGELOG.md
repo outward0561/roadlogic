@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — historic cross-traffic counts and offline zones
+
+- Added the official keyless DfT count-point index and bounded Raw Counts API lookup, matched locally to OSM road reference, nearby geometry and direction. Historic hourly counts select the matching local hour and weekday where possible; old, incomplete or unmatched data falls back to the existing road-class/time model.
+- Cached the DfT index and per-point raw observations in private app storage, with request bounds, refresh limits and offline fallback. No live traffic provider was added.
+- Bundled simplified TfL/GLA, Bradford and Sheffield official zone boundaries and OSM-mapped CAZ/LEZ/ZEZ polygons. Added offline map outlines, a default-on local setting, and selected-route warnings without automatic avoidance or vehicle-specific charge claims.
+- Added route matching and deterministic parser/matcher/estimator tests, the zone-boundary importer and source/licence documentation. Build and CI validation are pending.
+
 ## 0.1.5 — Left-hand-traffic cross-traffic avoidance
 
 - Reverted the unmerged per-trip main-road/right-turn options and based this work on the last main-branch commit.

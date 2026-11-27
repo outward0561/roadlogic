@@ -58,6 +58,17 @@ internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
         .filter { it in junctionIds }
         .toSet()
 
+    fun trafficRoadways(): List<TrafficRoadway> = ways.mapNotNull { way ->
+        val coordinates = way.nodes.mapNotNull { nodes[it]?.point }
+            .let { if (way.oneWayReversed) it.reversed() else it }
+        if (coordinates.size < 2) null else TrafficRoadway(
+            wayId = way.id,
+            ref = way.tag("ref"),
+            oneWay = way.oneWay,
+            coordinates = coordinates,
+        )
+    }
+
     fun analyse(route: RoutePlan): JunctionAnalysis {
         val line = RouteLine(route.points)
         val confirmed = mutableListOf<Match>()

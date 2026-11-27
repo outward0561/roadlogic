@@ -45,7 +45,11 @@ import dev.roadlogic.app.junctions.JunctionSettings
 import dev.roadlogic.app.junctions.CrossTrafficSettings
 import dev.roadlogic.app.routing.RoutingMode
 import dev.roadlogic.app.search.DestinationSearchState
+import dev.roadlogic.app.zones.RoadZoneMatcher
+import dev.roadlogic.app.zones.RoadZoneWarning
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun RoadLogicApp(
@@ -88,6 +92,7 @@ private fun MapScreen(
     val placeSearchQuery by model.placeSearchQuery.collectAsStateWithLifecycle()
     val placeSearchState by model.placeSearchState.collectAsStateWithLifecycle()
     val settings by model.settings.collectAsStateWithLifecycle()
+    val roadZoneData by model.roadZoneData.collectAsStateWithLifecycle()
     val locationAvailable by model.locationAvailable.collectAsStateWithLifecycle()
     val routeBundle by model.routes.collectAsStateWithLifecycle()
     val routeIndex by model.routeIndex.collectAsStateWithLifecycle()
@@ -95,6 +100,13 @@ private fun MapScreen(
     val navigationProgress by model.navigationProgress.collectAsStateWithLifecycle()
     val adaptiveLaneGuidance by model.adaptiveLaneGuidance.collectAsStateWithLifecycle()
     val simulatedFix by model.simulatedFix.collectAsStateWithLifecycle()
+    val selectedRoute = routeBundle?.routes?.getOrNull(routeIndex)
+    var routeZoneWarnings by remember { mutableStateOf<List<RoadZoneWarning>>(emptyList()) }
+    LaunchedEffect(selectedRoute, roadZoneData, settings.showRoadZones) {
+        routeZoneWarnings = if (settings.showRoadZones && selectedRoute != null && roadZoneData != null) {
+            withContext(Dispatchers.Default) { RoadZoneMatcher.warningsForRoute(selectedRoute, roadZoneData!!) }
+        } else emptyList()
+    }
     var latitude by rememberSaveable { mutableStateOf("") }
     var longitude by rememberSaveable { mutableStateOf("") }
     var invalidCoordinates by remember { mutableStateOf(false) }
@@ -109,7 +121,8 @@ private fun MapScreen(
             signals = mappedSignals,
             location = simulatedFix ?: fix,
             destination = destination,
-            route = routeBundle?.routes?.getOrNull(routeIndex),
+            route = selectedRoute,
+            zoneGeoJson = roadZoneData?.geoJson.takeIf { settings.showRoadZones },
             onViewportChanged = model::loadSignalsForMap,
             signalStatus = junctionDataError,
             signalCoverage = signalCoverage,
@@ -235,7 +248,7 @@ private fun MapScreen(
                         }
                     }) { Text("Set destination") }
                 }
-                if (destination != null) RoutePanel(model, fix, settings.units, startGpsNavigation, stopGuidance)
+                if (destination != null) RoutePanel(model, fix, settings.units, startGpsNavigation, stopGuidance, routeZoneWarnings)
                 Text("Map © OpenStreetMap contributors · OpenFreeMap", style = MaterialTheme.typography.labelSmall)
             }
                 }
@@ -286,6 +299,12 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     FilterChip(selected = settings.theme == option, onClick = { model.setTheme(option) }, label = { Text(option.name.lowercase().replaceFirstChar(Char::uppercase)) })
                 }
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(settings.showRoadZones, { model.setShowRoadZones(it) })
+                Text("Show congestion and clean-air zone borders and route warnings")
+            }
+            Text("Boundaries are stored on the phone. Warnings do not determine whether your vehicle must pay; check current scheme and vehicle rules.",
+                style = MaterialTheme.typography.bodySmall)
             Text("Road units", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DistanceUnits.entries.forEach { option ->
@@ -326,7 +345,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     "This assumes left-hand traffic, such as in the UK or Ireland. Turn it off in right-hand-traffic countries. RoadLogic checks mapped road connections and avoids right turns out of minor roads and straight crossings of busy two-way roads. Signals, one-way exits, roundabouts and mapped two-stage crossings are allowed. Residential streets are not treated as busy from road class alone.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Text("Traffic volume is estimated from road class, lane count, and local weekday/time. No live or measured historical flow provider is configured.",
+                Text("RoadLogic downloads the DfT count-point index once, then can match historic hourly surveys to nearby OSM roads with the same road number. It requests matched count-point IDs, not route coordinates. Matching direction, hour and weekday are used when available; otherwise it falls back to road class, lane count and local time. This is historical data, not live traffic.",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (junctionSettings.enabled) {
@@ -364,7 +383,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                     })
                     Text("Use base road speeds on this stock Valhalla server")
                 }
-                Text("The cross-traffic preference uses bounded OpenStreetMap road topology. It uses a road-class and local time estimate because no live traffic-volume feed is configured. The detour limit includes the estimated waiting time when RoadLogic can identify a static Valhalla baseline.",
+                Text("The cross-traffic preference uses bounded OSM road topology and DfT historic hourly surveys where road number, location, direction and time match. Missing, old or incomplete surveys fall back to a road-class and local-time estimate; there is no live traffic-speed feed. The detour limit includes the estimated waiting time when RoadLogic can identify a static Valhalla baseline.",
                     style = MaterialTheme.typography.bodySmall)
             }
             Text("Routing mode", style = MaterialTheme.typography.titleMedium)

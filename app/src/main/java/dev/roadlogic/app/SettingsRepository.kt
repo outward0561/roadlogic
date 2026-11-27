@@ -22,6 +22,7 @@ data class AppSettings(
     val units: DistanceUnits = DistanceUnits.IMPERIAL,
     val spokenInstructions: Boolean = false,
     val trafficEnabled: Boolean = false,
+    val showRoadZones: Boolean = true,
     val routingServerUrl: String = "https://valhalla1.openstreetmap.de",
     val photonServerUrl: String = "https://photon.komoot.io",
     val routingPreferences: RoutingPreferences = RoutingPreferences(),
@@ -33,6 +34,7 @@ class SettingsRepository(private val context: Context) {
     private val unitsKey = stringPreferencesKey("units")
     private val spokenKey = booleanPreferencesKey("spoken_instructions")
     private val trafficEnabledKey = booleanPreferencesKey("traffic_enabled")
+    private val showRoadZonesKey = booleanPreferencesKey("show_road_zones")
     private val routingServerKey = stringPreferencesKey("routing_server_url")
     private val photonServerKey = stringPreferencesKey("photon_server_url")
     private val routingModeKey = stringPreferencesKey("routing_mode")
@@ -56,6 +58,7 @@ class SettingsRepository(private val context: Context) {
             units = values[unitsKey]?.let { runCatching { DistanceUnits.valueOf(it) }.getOrNull() } ?: DistanceUnits.IMPERIAL,
             spokenInstructions = values[spokenKey] ?: false,
             trafficEnabled = values[trafficEnabledKey] ?: false,
+            showRoadZones = values[showRoadZonesKey] ?: true,
             routingServerUrl = values[routingServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://valhalla1.openstreetmap.de",
             photonServerUrl = values[photonServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://photon.komoot.io",
             routingPreferences = RoutingPreferences(
@@ -93,6 +96,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setTrafficEnabled(enabled: Boolean) {
         context.settingsStore.edit { it[trafficEnabledKey] = enabled }
+    }
+
+    suspend fun setShowRoadZones(enabled: Boolean) {
+        context.settingsStore.edit { it[showRoadZonesKey] = enabled }
     }
 
     suspend fun setRoutingServerUrl(url: String) {

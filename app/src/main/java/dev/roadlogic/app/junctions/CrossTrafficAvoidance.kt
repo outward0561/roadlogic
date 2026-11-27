@@ -21,13 +21,18 @@ data class CrossTrafficSettings(
 enum class CrossTrafficManoeuvre { RIGHT_FROM_MINOR, STRAIGHT_ACROSS_BUSY_ROAD }
 enum class TrafficVolumeKind { LIVE, HISTORICAL }
 
-/** Optional directional flow data supplied by a future licensed traffic provider. */
+/** Optional directional flow supplied by the DfT historic provider or another configured source. */
 data class CrossTrafficVolume(
     val forwardVehiclesPerHour: Double,
     val backwardVehiclesPerHour: Double,
     val observedAtMillis: Long,
     val kind: TrafficVolumeKind,
     val source: String,
+    /** Date of the DfT survey sample; separate from when this app cached the record. */
+    val surveyedAtMillis: Long? = null,
+    /** Two-way junction scoring requires both directions unless OSM marks the road one-way. */
+    val completeDirections: Boolean = true,
+    val sampleCount: Int = 1,
 ) {
     init {
         require(forwardVehiclesPerHour.isFinite() && forwardVehiclesPerHour >= 0.0)
@@ -77,7 +82,7 @@ data class CrossTrafficRouteAnalysis(
 
 /**
  * Conservative gap estimate for unsignalised at-grade crossings. Defaults are relative road-class
- * estimates, not measured national flows. A provider's fresh directional flow takes precedence.
+ * estimates, not measured national flows. A provider's usable direction-specific flow takes precedence.
  */
 internal class CrossTrafficWaitModel(
     private val volumeProvider: CrossTrafficVolumeProvider? = null,
@@ -93,13 +98,7 @@ internal class CrossTrafficWaitModel(
         gapSeconds: Double,
         oneWay: Boolean,
     ): Estimate {
-        val volume = volumeProvider?.volumeFor(wayId, atMillis)?.takeIf { candidate ->
-            when (candidate.kind) {
-                TrafficVolumeKind.LIVE -> atMillis - candidate.observedAtMillis in 0..LIVE_MAX_AGE_MILLIS
-                TrafficVolumeKind.HISTORICAL -> atMillis - candidate.observedAtMillis in 0..HISTORICAL_MAX_AGE_MILLIS
-            } && candidate.forwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION &&
-                candidate.backwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION
-        }
+        val volume = usableVolume(wayId, atMillis)
         val local = Instant.ofEpochMilli(atMillis).atZone(zone)
         val directional = if (volume != null) {
             if (oneWay) max(volume.forwardVehiclesPerHour, volume.backwardVehiclesPerHour) to 0.0
@@ -125,13 +124,7 @@ internal class CrossTrafficWaitModel(
         oneWay: Boolean,
     ): Boolean {
         val local = Instant.ofEpochMilli(atMillis).atZone(zone)
-        val observation = volumeProvider?.volumeFor(wayId, atMillis)?.takeIf { candidate ->
-            when (candidate.kind) {
-                TrafficVolumeKind.LIVE -> atMillis - candidate.observedAtMillis in 0..LIVE_MAX_AGE_MILLIS
-                TrafficVolumeKind.HISTORICAL -> atMillis - candidate.observedAtMillis in 0..HISTORICAL_MAX_AGE_MILLIS
-            } && candidate.forwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION &&
-                candidate.backwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION
-        }
+        val observation = usableVolume(wayId, atMillis)
         val flow = if (observation != null) {
             observation.forwardVehiclesPerHour + if (oneWay) 0.0 else observation.backwardVehiclesPerHour
         } else {
@@ -147,6 +140,21 @@ internal class CrossTrafficWaitModel(
             else -> false
         }
     }
+
+    private fun usableVolume(wayId: Long, atMillis: Long): CrossTrafficVolume? =
+        volumeProvider?.volumeFor(wayId, atMillis)?.takeIf { candidate ->
+            val sampleTime = candidate.surveyedAtMillis ?: candidate.observedAtMillis
+            val inDateRange = when (candidate.kind) {
+                TrafficVolumeKind.LIVE -> atMillis - candidate.observedAtMillis in 0..LIVE_MAX_AGE_MILLIS
+                // Historic observations remain useful across app restarts and cache ages, but a
+                // survey older than five years is excluded. The retrieval timestamp is not a
+                // substitute for the date the traffic was measured.
+                TrafficVolumeKind.HISTORICAL -> atMillis - sampleTime in 0..HISTORICAL_MAX_AGE_MILLIS
+            }
+            inDateRange && candidate.completeDirections &&
+                candidate.forwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION &&
+                candidate.backwardVehiclesPerHour <= MAX_FLOW_PER_DIRECTION
+        }
 
     private fun defaultFlowPerDirection(roadClass: String, lanes: Int?): Double {
         val base = when (roadClass) {
@@ -187,7 +195,7 @@ internal class CrossTrafficWaitModel(
         const val MAX_WAIT_SECONDS = 180.0
         const val MAX_FLOW_PER_DIRECTION = 8_000.0
         const val LIVE_MAX_AGE_MILLIS = 15 * 60 * 1_000L
-        const val HISTORICAL_MAX_AGE_MILLIS = 90 * 24 * 60 * 60 * 1_000L
+        const val HISTORICAL_MAX_AGE_MILLIS = 5L * 366 * 24 * 60 * 60 * 1_000
     }
 }
 

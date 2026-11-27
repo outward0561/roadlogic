@@ -45,6 +45,7 @@ import dev.roadlogic.app.routing.RouteManeuver
 import dev.roadlogic.app.traffic.MatchedTrafficIncident
 import dev.roadlogic.app.traffic.RouteTrafficState
 import dev.roadlogic.app.traffic.TrafficDataConfidence
+import dev.roadlogic.app.zones.RoadZoneWarning
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -59,6 +60,7 @@ fun RoutePanel(
     units: DistanceUnits,
     startGpsNavigation: () -> Unit,
     stopGuidance: () -> Unit,
+    zoneWarnings: List<RoadZoneWarning> = emptyList(),
 ) {
     val manualOrigin by model.manualOrigin.collectAsStateWithLifecycle()
     val bundle by model.routes.collectAsStateWithLifecycle()
@@ -99,6 +101,18 @@ fun RoutePanel(
         return
     }
 
+    if (zoneWarnings.isNotEmpty()) {
+        Column(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp)).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text("Route enters a mapped restriction zone", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(zoneWarnings.joinToString { "${it.name} (${it.kind.label})" }, style = MaterialTheme.typography.bodySmall)
+            Text("Boundary warning only. Whether a charge or restriction applies depends on your vehicle, exemptions and current scheme rules.",
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
     Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
     if (route.selectionReason.isNotBlank()) {
         Text(route.selectionReason, style = MaterialTheme.typography.bodySmall)
@@ -131,6 +145,12 @@ fun RoutePanel(
             Text("${crossTraffic.uncertainJunctions} nearby junctions could not be matched confidently.",
                 style = MaterialTheme.typography.labelSmall)
         }
+        val historical = crossTraffic.passages.count { it.trafficSource.startsWith("DfT raw survey") }
+        Text(
+            if (historical > 0) "$historical of ${crossTraffic.junctionCount} crossing estimates use matched DfT historic surveys; these are not live traffic readings."
+            else "No recent DfT survey matched this route; busy-road crossing waits use road-class and local-time estimates.",
+            style = MaterialTheme.typography.labelSmall,
+        )
     }
     if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
     if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {

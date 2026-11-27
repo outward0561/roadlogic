@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,6 +30,7 @@ class OsmJunctionRepository(context: Context) {
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
     private val http = OsmSignalHttpClient(client, System::currentTimeMillis)
     private val analysisMutex = Mutex()
+    private val historicalTraffic = DftHistoricalTrafficRepository(context)
 
     suspend fun restoreSavedSignals() = mapSignals.restoreSavedSignals()
 
@@ -59,11 +61,20 @@ class OsmJunctionRepository(context: Context) {
         val endpoint = prefs.getString("endpoint", null) ?: bounds.defaultOverpassEndpoint()
         val box = "${bounds.south},${bounds.west},${bounds.north},${bounds.east}"
         val dataset = analysisMutex.withLock { loadDataset(endpoint, box, includeCrossTraffic) }
+        val resolvedVolumeProvider = if (!includeCrossTraffic || volumeProvider != null) volumeProvider else try {
+            withTimeoutOrNull(DFT_LOOKUP_BUDGET_MS) { historicalTraffic.providerFor(dataset.trafficRoadways()) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The OSM route data is sufficient for baseline routing. DfT is an optional signal
+            // for the cross-traffic model and must never block navigation when unavailable.
+            null
+        }
         routes.associate { route ->
             currentCoroutineContext().ensureActive()
             route.id to RouteJunctionAnalysis(
                 signals = dataset.analyse(route),
-                crossTraffic = if (includeCrossTraffic) dataset.analyseCrossTraffic(route, atMillis, volumeProvider)
+                crossTraffic = if (includeCrossTraffic) dataset.analyseCrossTraffic(route, atMillis, resolvedVolumeProvider)
                     else CrossTrafficRouteAnalysis(emptyList(), dataAvailable = false),
             )
         }
@@ -142,6 +153,7 @@ class OsmJunctionRepository(context: Context) {
 
     private companion object {
         const val QUERY_INTERVAL_MS = 60_000L
+        const val DFT_LOOKUP_BUDGET_MS = 15_000L
         val client = OkHttpClient.Builder().callTimeout(22, TimeUnit.SECONDS).build()
     }
 }

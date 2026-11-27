@@ -6,7 +6,7 @@ Run unit tests and build the debug APK with:
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The test suite covers coordinate validation, Valhalla polyline/JSON parsing, route progress, route scoring and diversity, reroute saving thresholds, adaptive lane timing, Photon GeoJSON parsing and HTTP request behavior, TfL record expiry and confidence, road-ID extraction, GeoJSON matching, and closure-aware route selection. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response based on OSM data. Photon HTTP tests use a local loopback fixture; TfL tests use deterministic fixtures and do not require network access.
+The test suite covers coordinate validation, Valhalla polyline/JSON parsing, route progress, route scoring and diversity, reroute saving thresholds, adaptive lane timing, Photon GeoJSON parsing and HTTP request behavior, TfL record expiry and confidence, road-ID extraction, GeoJSON matching, closure-aware route selection, DfT CSV/JSON parsing, count-point road/distance/direction matching, historical hour/weekday estimation and cache-age rules, and route checks against zone polygons including holes and boundary-only contact. DfT and zone tests use deterministic fixtures and do not require live services. `app/src/test/resources/valhalla-andorra-route.json` is a real Valhalla 3.9.1 response based on OSM data. Photon HTTP tests use a local loopback fixture.
 
 To include the live router integration test, start the service documented in [backend/valhalla/README.md](backend/valhalla/README.md), then set its URL:
 
@@ -18,7 +18,7 @@ On 11 November 2026, 34 tests passed with the live Valhalla 3.9.1 service config
 
 For a live Photon search check, start the local service using [backend/photon/README.md](backend/photon/README.md), then verify the health endpoint and search in the app. The current automated tests do not download the Photon database or claim that its result coverage has been validated.
 
-Map rendering, permission behaviour, GPS accuracy, lane diagram rendering, screen-off service behaviour, and the opt-in TfL route report UI still require a device or emulator check. No Android device is attached to this environment. TfL feed coverage is limited to its listed London roads and is not a speed feed. The adaptive tests use deterministic simulated speeds and are not real-world routing, traffic, or safety validation.
+Map rendering, permission behaviour, GPS accuracy, lane diagram rendering, zone overlay appearance, screen-off service behaviour, and the opt-in TfL route report UI still require a device or emulator check. No physical Android device is attached to this environment. TfL feed coverage is limited to its listed London roads and is not a speed feed. The adaptive and DfT tests use deterministic samples and are not real-world routing, live traffic or safety validation.
 
 Public search update: Photon defaults to https://photon.komoot.io for light personal/development use; no geocoding server is required. Complete UK postcodes use Postcodes.io without a key. An optional Geoapify key can be saved in Settings. Public services have no guaranteed availability. Recent selected destinations are stored locally and shown on reopening the app. Local Photon setup is optional. Valhalla routing configuration remains unchanged. Nearby ranking, partial postcode suggestions, configurable result limits, and expanded failure/selection integration tests remain outstanding.
 

@@ -37,11 +37,14 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillColor
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -50,6 +53,7 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 private const val ROUTE_SOURCE = "roadlogic-route"
+private const val ZONE_SOURCE = "roadlogic-zones"
 private const val LOCATION_SOURCE = "roadlogic-location"
 private const val DESTINATION_SOURCE = "roadlogic-destination"
 
@@ -61,6 +65,7 @@ fun MapSurface(
     location: LocationFix?,
     destination: Coordinates?,
     route: RoutePlan?,
+    zoneGeoJson: String? = null,
     onViewportChanged: (OsmMapBounds) -> Unit = {},
     signalStatus: String? = null,
     signalCoverage: OsmMapBounds? = null,
@@ -135,6 +140,13 @@ fun MapSurface(
     val styleUrl = if (useDarkStyle) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/liberty"
     LaunchedEffect(map, styleUrl) {
         map?.setStyle(styleUrl) { style ->
+            style.addSource(GeoJsonSource(ZONE_SOURCE))
+            style.addLayer(FillLayer("roadlogic-zone-fills", ZONE_SOURCE).withProperties(
+                fillColor(Color.rgb(228, 157, 60)), fillOpacity(0.16f),
+            ))
+            style.addLayer(LineLayer("roadlogic-zone-borders", ZONE_SOURCE).withProperties(
+                lineColor(Color.rgb(237, 167, 62)), lineWidth(2f),
+            ))
             style.addSource(GeoJsonSource(ROUTE_SOURCE))
             style.addLayer(LineLayer("roadlogic-route-line", ROUTE_SOURCE).withProperties(
                 lineColor(Color.rgb(31, 184, 174)), lineWidth(6f),
@@ -171,7 +183,10 @@ fun MapSurface(
         }
     }
 
-    LaunchedEffect(map, styleGeneration, location, destination, route) {
+    LaunchedEffect(map, styleGeneration, location, destination, route, zoneGeoJson) {
+        map?.style?.getSourceAs<GeoJsonSource>(ZONE_SOURCE)?.setGeoJson(
+            zoneGeoJson ?: "{\"type\":\"FeatureCollection\",\"features\":[]}"
+        )
         map?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE)?.let { source ->
             if (route != null) source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(route.points.map { Point.fromLngLat(it.longitude, it.latitude) })))
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")

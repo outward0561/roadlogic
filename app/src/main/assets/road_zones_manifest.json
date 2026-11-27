@@ -1,0 +1,84 @@
+{
+  "generated_at": "2026-11-27",
+  "feature_count": 13,
+  "sources": [
+    {
+      "id": "london-congestion-charge",
+      "name": "London Congestion Charge Zone",
+      "source": "Transport for London Congestion Charge Zone boundary",
+      "licence": "Open Government Licence v3.0"
+    },
+    {
+      "id": "london-ulez",
+      "name": "London Ultra Low Emission Zone",
+      "source": "Greater London Authority London-wide ULEZ 2023 boundary",
+      "licence": "Open Government Licence v2.0"
+    },
+    {
+      "id": "london-lez",
+      "name": "London Low Emission Zone",
+      "source": "Greater London Authority Low Emission Zone boundary",
+      "licence": "Open Government Licence v2.0"
+    },
+    {
+      "id": "bradford-caz",
+      "name": "Bradford Clean Air Zone",
+      "source": "City of Bradford Metropolitan District Council Clean Air Zone Boundary",
+      "licence": "Open Government Licence v3.0"
+    },
+    {
+      "id": "sheffield-caz",
+      "name": "Sheffield Clean Air Zone",
+      "source": "Sheffield City Council Clean Air Zone boundary",
+      "licence": "Open Government Licence v3.0"
+    },
+    {
+      "id": "bath-caz",
+      "name": "Bath Clean Air Zone",
+      "source": "OpenStreetMap features: Bath Clean Air Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "birmingham-caz",
+      "name": "Birmingham Clean Air Zone",
+      "source": "OpenStreetMap features: Birmingham Clean Air Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "bristol-caz",
+      "name": "Bristol Clean Air Zone",
+      "source": "OpenStreetMap features: Bristol Clean Air Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "tyneside-caz",
+      "name": "Newcastle and Gateshead Clean Air Zone",
+      "source": "OpenStreetMap features: Newcastle Gateshead Clean Air Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "glasgow-lez",
+      "name": "Glasgow Low Emission Zone",
+      "source": "OpenStreetMap features: Glasgow Low Emission Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "dundee-lez",
+      "name": "Dundee Low Emission Zone",
+      "source": "OpenStreetMap features: Dundee Low Emission Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "aberdeen-lez",
+      "name": "Aberdeen Low Emission Zone",
+      "source": "OpenStreetMap features: Aberdeen Low Emission Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    },
+    {
+      "id": "oxford-zez",
+      "name": "Oxford Zero Emission Zone",
+      "source": "OpenStreetMap features: Oxford Zero Emission Zone",
+      "licence": "Open Database License (ODbL) 1.0; \u00a9 OpenStreetMap contributors"
+    }
+  ]
+}

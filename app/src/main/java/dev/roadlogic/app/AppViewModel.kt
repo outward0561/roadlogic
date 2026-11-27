@@ -31,6 +31,8 @@ import dev.roadlogic.app.traffic.RouteTrafficMatcher
 import dev.roadlogic.app.traffic.RouteTrafficState
 import dev.roadlogic.app.traffic.TflTrafficProvider
 import dev.roadlogic.app.traffic.TrafficIncidentProvider
+import dev.roadlogic.app.zones.RoadZoneData
+import dev.roadlogic.app.zones.RoadZoneRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -48,6 +50,9 @@ class AppViewModel(context: Context) : ViewModel() {
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
+    private val roadZoneRepository = RoadZoneRepository(context)
+    private val mutableRoadZoneData = MutableStateFlow<RoadZoneData?>(null)
+    val roadZoneData = mutableRoadZoneData.asStateFlow()
     val mappedSignals = junctionRepository.signals
     val junctionDataLoading = junctionRepository.loading
     val junctionDataError = junctionRepository.error
@@ -148,6 +153,10 @@ class AppViewModel(context: Context) : ViewModel() {
     val settings = settingsRepository.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
     init {
+        viewModelScope.launch {
+            runCatching { roadZoneRepository.loadBundled() }
+                .onSuccess { mutableRoadZoneData.value = it }
+        }
         viewModelScope.launch {
             junctionRepository.restoreSavedSignals()
         }
@@ -564,6 +573,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private fun selectedRoute() = mutableRoutes.value?.routes?.getOrNull(mutableRouteIndex.value)
     fun setTheme(value: MapTheme) = viewModelScope.launch { settingsRepository.setTheme(value) }
     fun setUnits(value: DistanceUnits) = viewModelScope.launch { settingsRepository.setUnits(value) }
+    fun setShowRoadZones(value: Boolean) = viewModelScope.launch { settingsRepository.setShowRoadZones(value) }
     fun setSpokenInstructions(value: Boolean) = viewModelScope.launch { settingsRepository.setSpokenInstructions(value) }
     fun setTrafficEnabled(value: Boolean) = viewModelScope.launch {
         settingsRepository.setTrafficEnabled(value)
