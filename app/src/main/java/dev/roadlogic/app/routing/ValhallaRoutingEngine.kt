@@ -24,7 +24,12 @@ import java.util.concurrent.TimeUnit
 class ValhallaRoutingEngine(
     private val baseUrl: String,
     private val client: OkHttpClient = defaultClient,
+    private val trafficLightAware: Boolean = false,
+    private val useStockValhallaSpeeds: Boolean = false,
 ) : RoutingEngine {
+    private val usesPublicRouter = URI(baseUrl).host.equals("valhalla1.openstreetmap.de", ignoreCase = true)
+    private val staticSignalBaseline = trafficLightAware && (usesPublicRouter || useStockValhallaSpeeds)
+
     init {
         val uri = URI(baseUrl)
         require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "Invalid routing server URL" }
@@ -37,7 +42,7 @@ class ValhallaRoutingEngine(
         alternatives: Int,
         preferences: RoutingPreferences,
     ): RouteBundle = withContext(Dispatchers.IO) {
-        val profiles = if (URI(baseUrl).host == "valhalla1.openstreetmap.de") listOf(RouteProfile.BALANCED) else profiles(preferences)
+        val profiles = if (usesPublicRouter) listOf(RouteProfile.BALANCED) else profiles(preferences)
         val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val candidates = coroutineScope {
             profiles.map { profile ->
@@ -72,6 +77,8 @@ class ValhallaRoutingEngine(
         val costingOptions = profileSpec.options.apply {
             if (preferences.avoidTolls) addProperty("use_tolls", 0.0)
             if (preferences.avoidFerries) addProperty("use_ferry", 0.0)
+            // Empty speed_types selects the underlying road speeds without traffic flow overlays.
+            if (staticSignalBaseline) add("speed_types", JsonArray())
         }
         val body = JsonObject().apply {
             add("locations", locations)
@@ -89,7 +96,8 @@ class ValhallaRoutingEngine(
         return client.newCall(request).execute().use { response ->
             val payload = response.body?.string() ?: throw IllegalStateException("Routing server returned an empty response")
             if (!response.isSuccessful) throw IllegalStateException("Routing server error ${response.code}")
-            ValhallaRouteParser.parse(payload, profile)
+            val parsed = ValhallaRouteParser.parse(payload, profile)
+            parsed.copy(routes = parsed.routes.map { it.copy(usesStockValhallaSpeeds = staticSignalBaseline) })
         }
     }
 

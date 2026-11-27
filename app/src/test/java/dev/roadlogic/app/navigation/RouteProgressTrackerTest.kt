@@ -1,6 +1,9 @@
 package dev.roadlogic.app.navigation
 
 import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.junctions.MappedSignal
+import dev.roadlogic.app.junctions.RouteSignalDelay
+import dev.roadlogic.app.junctions.SignalWaitEstimate
 import dev.roadlogic.app.routing.RouteManeuver
 import dev.roadlogic.app.routing.RoutePlan
 import org.junit.Assert.assertEquals
@@ -68,4 +71,13 @@ class RouteProgressTrackerTest {
         tracker.update(route.points.last(), 150f)
         assertTrue(tracker.update(route.points.last(), 5f).completed)
     }
+    @Test fun remainingEtaIncludesOnlyUpcomingSignalDelays() {
+        val estimate = RouteSignalDelay(listOf(SignalWaitEstimate(MappedSignal(null, 0.5, 1), 15.0, 13.0, false)), 0)
+        val tracker = RouteProgressTracker(route.copy(signalDelay = estimate))
+        val before = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.25))
+        val after = tracker.update(tracker.pointAt(tracker.geometryLengthMetres * 0.75))
+        assertEquals(58.0, before.durationRemainingSeconds, 0.05)
+        assertEquals(15.0, after.durationRemainingSeconds, 0.05)
+    }
+
 }

@@ -25,6 +25,9 @@ Queries send a rounded visible map bounding box (maximum 0.08° per axis) and re
 
 If no area cache is usable, the existing official OSM map API may supply one small 0.005° tile, explicitly labelled limited coverage. That fallback is limited to one attempt per minute. DNS/connection failure to `api.openstreetmap.org` can try the official `www.openstreetmap.org` alias once. HTTP rate-limit errors and custom-provider errors do not trigger extra providers. Android DNS and HTTPS certificate checks remain intact.
 
-Data remains © OpenStreetMap contributors under ODbL. Counts are mapped signal **locations**, not distinct controlled junctions or live signal phases. Wide zooms, fallback responses and incomplete OSM mapping are not claimed comprehensive. Route-junction scoring remains separate and unchanged.
+Data remains © OpenStreetMap contributors under ODbL. Counts are mapped signal **locations**, not distinct controlled junctions or live signal phases. Wide zooms, fallback responses and incomplete OSM mapping are not claimed comprehensive. Route estimates use a separate OSM junction topology query. See JUNCTION_PREFERENCES.md for the signal delay model.
 
 In addition to per-area OSM response files, RoadLogic saves the last eight loaded areas' parsed signal coordinates and coverage bounds in a private atomic snapshot. The snapshot restores as the app opens, is limited to 32,000 points, and expires after 30 days. It stores only the already loaded map data, not a location history; it is removed when app data is cleared or the app is uninstalled.
+
+
+Signal wait learning is off by default. When enabled, RoadLogic uses GPS fixes during active guidance to estimate stopped time near mapped signals. Only bounded aggregate wait statistics are stored locally and may be cleared in Junction Preferences.

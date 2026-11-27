@@ -4,10 +4,51 @@ import dev.roadlogic.app.routing.RoutePlan
 import dev.roadlogic.app.routing.RoutingPreferences
 import kotlin.math.roundToInt
 
-data class JunctionSettings(val enabled: Boolean = true, val preferRoundabouts: Boolean = true, val extraMinutes: Int = 5)
-data class JunctionAnalysis(val signals: Int, val roundabouts: Int, val uncertain: Int = 0)
+data class JunctionSettings(
+    val enabled: Boolean = true,
+    val preferRoundabouts: Boolean = true,
+    val extraMinutes: Int = MAX_EXTRA_MINUTES,
+    val defaultWaitSeconds: Int = DEFAULT_WAIT_SECONDS,
+    val useStockValhallaSpeeds: Boolean = false,
+    val learnWaits: Boolean = false,
+) {
+    companion object {
+        // E(wait) = P(red) × E(wait | red). Both inputs are modelling assumptions.
+        const val AVERAGE_RED_WAIT_SECONDS = 27
+        const val PROBABILITY_OF_RED = 5.0 / 9.0
+        val DEFAULT_WAIT_SECONDS = (AVERAGE_RED_WAIT_SECONDS * PROBABILITY_OF_RED).roundToInt()
+        const val MAX_WAIT_SECONDS = 90
+        const val MAX_EXTRA_MINUTES = 5
+    }
+}
+
+data class SignalApproach(val nodeId: Long, val wayId: Long, val forward: Boolean)
+data class MappedSignal(val approach: SignalApproach?, val routeFraction: Double, val valhallaSignalNodes: Int)
+data class JunctionAnalysis(val passages: List<MappedSignal>, val roundabouts: Int, val uncertain: Int = 0)
+
+data class SignalWaitEstimate(
+    val signal: MappedSignal,
+    val expectedSeconds: Double,
+    val extraSeconds: Double,
+    val learned: Boolean,
+)
+
+data class RouteSignalDelay(
+    val waits: List<SignalWaitEstimate>,
+    val uncertainJunctions: Int,
+) {
+    val junctionCount get() = waits.size
+    val expectedSeconds = waits.sumOf { it.expectedSeconds }
+    val additionalSeconds = waits.sumOf { it.extraSeconds }
+
+    fun additionalSecondsRemaining(routeFraction: Double): Double =
+        waits.sumOf { if (it.signal.routeFraction > routeFraction) it.extraSeconds else 0.0 }
+}
 
 object JunctionSelector {
+    // Verified in Valhalla 3.9.x's OSRMCarTurnDuration. Other transition costs remain in the ETA.
+    private const val VALHALLA_SIGNAL_SECONDS = 2.0
+
     fun eligibleRoutes(
         routes: List<RoutePlan>,
         settings: JunctionSettings,
@@ -18,9 +59,9 @@ object JunctionSelector {
             (!preferences.avoidTolls || !it.hasToll) && (!preferences.avoidFerries || !it.hasFerry)
         }.ifEmpty { valid }
         val fastest = preferred.minOfOrNull { it.durationSeconds } ?: return emptyList()
-        return preferred.filter { it.durationSeconds - fastest <= settings.extraMinutes.coerceIn(0, 15) * 60 }
-            .sortedBy { it.durationSeconds }
-            .distinctBy { it.points }
+        return preferred.filter {
+            it.durationSeconds - fastest <= settings.extraMinutes.coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES) * 60
+        }.sortedBy { it.durationSeconds }.distinctBy { it.points }
     }
 
     fun rank(
@@ -29,42 +70,55 @@ object JunctionSelector {
         settings: JunctionSettings,
         standard: List<RoutePlan> = routes,
         preferences: RoutingPreferences = RoutingPreferences(),
+        departureMillis: Long = System.currentTimeMillis(),
+        learnedWait: (SignalApproach, Long) -> Double? = { _, _ -> null },
     ): List<RoutePlan> {
         if (!settings.enabled) return standard
         val eligible = eligibleRoutes(routes, settings, preferences)
         if (eligible.isEmpty() || eligible.any { it.id !in analyses }) return standard
-        val fastest = eligible.first()
-        val baseline = eligible.firstOrNull { it.points == standard.firstOrNull()?.points } ?: fastest
-
-        fun junctionPenalty(route: RoutePlan, includeUncertain: Boolean): Double {
-            val counts = analyses.getValue(route.id)
-            val signals = counts.signals + if (includeUncertain) counts.uncertain else 0
-            val roundaboutReward = if (settings.preferRoundabouts) counts.roundabouts.coerceAtMost(6) * 5.0 else 0.0
-            return signals * 15.0 - roundaboutReward
+        val fallback = settings.defaultWaitSeconds.coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS).toDouble()
+        val adjusted = eligible.map { route ->
+            val junctions = analyses.getValue(route.id)
+            var extraSoFar = 0.0
+            val waits = junctions.passages.sortedBy { it.routeFraction }.map { signal ->
+                val arrival = departureMillis + ((route.durationSeconds * signal.routeFraction + extraSoFar) * 1000).toLong()
+                val learned = if (settings.learnWaits) signal.approach?.let { learnedWait(it, arrival) } else null
+                val expected = learned ?: fallback
+                val extra = if (route.usesStockValhallaSpeeds) {
+                    (expected - VALHALLA_SIGNAL_SECONDS * signal.valhallaSignalNodes).coerceAtLeast(0.0)
+                } else 0.0
+                extraSoFar += extra
+                SignalWaitEstimate(signal, expected, extra, learned != null)
+            }
+            route.copy(signalDelay = RouteSignalDelay(waits, junctions.uncertain))
         }
 
-        val baselinePenalty = junctionPenalty(baseline, includeUncertain = false)
-        val baselineScore = baseline.durationSeconds + baselinePenalty
-        val chosen = eligible.filter { it.id != baseline.id }
-            .map { route -> route to junctionPenalty(route, includeUncertain = true) }
-            .filter { (_, penalty) -> penalty < baselinePenalty }
-            .minWithOrNull(compareBy<Pair<RoutePlan, Double>> { (route, penalty) -> route.durationSeconds + penalty }
-                .thenBy { it.first.durationSeconds })
-            ?.takeIf { (route, penalty) -> baselineScore - (route.durationSeconds + penalty) >= 5.0 }
-            ?.first ?: baseline
-        return (listOf(chosen) + eligible.filter { it.id != chosen.id }).map { route ->
-            val counts = analyses.getValue(route.id)
-            val outcome = when {
-                route.id == baseline.id && chosen.id != baseline.id -> "Standard route."
-                route.id == chosen.id && chosen.id != baseline.id -> "Junction preference changed the recommendation."
-                route.id == chosen.id -> "No eligible alternative improved the junction score."
-                else -> "Alternative route."
-            }
-            val extra = (route.durationSeconds - fastest.durationSeconds).roundToInt()
-            val uncertainty = if (counts.uncertain > 0) " ${counts.uncertain} possible signals could not be confirmed." else ""
-            val roundabouts = if (settings.preferRoundabouts) " ${counts.roundabouts} mapped unsignalised roundabouts." else ""
-            route.copy(selectionReason = "$outcome ${counts.signals} estimated signal junctions. " +
-                "${extra / 60} min ${extra % 60} sec longer than the fastest eligible route.$roundabouts$uncertainty")
+        val ranked = adjusted.sortedWith(
+            compareBy<RoutePlan> { it.estimatedDurationSeconds }
+                .thenByDescending { if (settings.preferRoundabouts) analyses.getValue(it.id).roundabouts else 0 }
+                .thenBy { it.durationSeconds },
+        )
+        val baseline = adjusted.firstOrNull { it.points == standard.firstOrNull()?.points } ?: adjusted.first()
+        val usesModel = baseline.usesStockValhallaSpeeds
+        // Treat unmatched signals as potential waits when deciding to switch away from the standard route.
+        val chosen = if (!usesModel) baseline else ranked.firstOrNull { candidate ->
+            val extraUncertain = candidate.signalDelay!!.uncertainJunctions * fallback
+            candidate.id == baseline.id ||
+                candidate.estimatedDurationSeconds + extraUncertain < baseline.estimatedDurationSeconds ||
+                (extraUncertain == 0.0 && candidate.estimatedDurationSeconds == baseline.estimatedDurationSeconds &&
+                    settings.preferRoundabouts &&
+                    analyses.getValue(candidate.id).roundabouts > analyses.getValue(baseline.id).roundabouts)
+        } ?: baseline
+
+        return (listOf(chosen) + ranked.filter { it.id != chosen.id }).map { route ->
+            route.copy(selectionReason = when {
+                !usesModel -> "Signal wait shown separately. This router supplies the journey time."
+                eligible.size == 1 -> "No other route met your journey time and road preferences."
+                route.id != chosen.id && route.id == baseline.id -> "Standard route."
+                route.id != chosen.id -> "Alternative route."
+                route.id != baseline.id -> "Recommended after comparing estimated journey times with signal delays."
+                else -> "No alternative had a reliably lower estimate."
+            })
         }
     }
 }

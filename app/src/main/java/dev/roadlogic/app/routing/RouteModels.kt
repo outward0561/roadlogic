@@ -1,6 +1,7 @@
 package dev.roadlogic.app.routing
 
 import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.junctions.RouteSignalDelay
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 
 data class RouteManeuver(
@@ -56,7 +57,11 @@ data class RoutePlan(
     val routerCost: Double? = null,
     val selectionReason: String = "",
     val cost: RouteCost? = null,
-)
+    val usesStockValhallaSpeeds: Boolean = false,
+    val signalDelay: RouteSignalDelay? = null,
+) {
+    val estimatedDurationSeconds get() = durationSeconds + (signalDelay?.additionalSeconds ?: 0.0)
+}
 
 data class RouteBundle(val routes: List<RoutePlan>) {
     init { require(routes.isNotEmpty()) }

@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import dev.roadlogic.app.junctions.JunctionDataUnavailable
 import dev.roadlogic.app.junctions.JunctionSelector
 import dev.roadlogic.app.junctions.JunctionSettings
+import dev.roadlogic.app.junctions.SignalWaitRecorder
+import dev.roadlogic.app.junctions.SignalWaitStore
 import dev.roadlogic.app.navigation.NavigationProgress
 import dev.roadlogic.app.navigation.RouteProgressTracker
 import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceController
@@ -49,11 +51,39 @@ class AppViewModel(context: Context) : ViewModel() {
     val junctionDataError = junctionRepository.error
     val signalCoverage = junctionRepository.coverage
     private val junctionPrefs = context.getSharedPreferences("junction_preferences", Context.MODE_PRIVATE)
-    val junctionSettings = MutableStateFlow(dev.roadlogic.app.junctions.JunctionSettings(junctionPrefs.getBoolean("enabled", true), junctionPrefs.getBoolean("roundabouts", true), junctionPrefs.getInt("extra", 5)))
-    fun setJunctionSettings(value: dev.roadlogic.app.junctions.JunctionSettings) {
+    private val signalWaitStore = SignalWaitStore(context)
+    private val signalWaitRecorder = SignalWaitRecorder()
+    val junctionSettings = MutableStateFlow(JunctionSettings(
+        enabled = junctionPrefs.getBoolean("enabled", true),
+        preferRoundabouts = junctionPrefs.getBoolean("roundabouts", true),
+        extraMinutes = junctionPrefs.getInt("extra", JunctionSettings.MAX_EXTRA_MINUTES)
+            .coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES),
+        defaultWaitSeconds = junctionPrefs.getInt("defaultWaitSeconds", JunctionSettings.DEFAULT_WAIT_SECONDS)
+            .coerceIn(0, JunctionSettings.MAX_WAIT_SECONDS),
+        useStockValhallaSpeeds = junctionPrefs.getBoolean("useStockValhallaSpeeds", false),
+        learnWaits = junctionPrefs.getBoolean("learnWaits", false),
+    ))
+
+    fun setJunctionSettings(value: JunctionSettings) {
+        if (!value.enabled || !value.learnWaits) signalWaitRecorder.discardCrossing()
         junctionSettings.value = value
-        junctionPrefs.edit().putBoolean("enabled",value.enabled).putBoolean("roundabouts",value.preferRoundabouts).putInt("extra",value.extraMinutes).apply()
+        junctionPrefs.edit()
+            .putBoolean("enabled", value.enabled)
+            .putBoolean("roundabouts", value.preferRoundabouts)
+            .putInt("extra", value.extraMinutes)
+            .putInt("defaultWaitSeconds", value.defaultWaitSeconds)
+            .putBoolean("useStockValhallaSpeeds", value.useStockValhallaSpeeds)
+            .putBoolean("learnWaits", value.learnWaits)
+            .apply()
     }
+
+    fun clearSignalWaitHistory() {
+        signalWaitRecorder.discardCrossing()
+        signalWaitStore.clear()
+        previewJunctionSettings = null
+        requestedJunctionSettings = null
+    }
+
     private val locationRepository = LocationRepository.getInstance(context)
     private val settingsRepository = SettingsRepository(context)
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
@@ -115,6 +145,19 @@ class AppViewModel(context: Context) : ViewModel() {
                 if (fix != null && mutableNavigationMode.value == NavigationMode.GPS) {
                     val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
                     mutableNavigationProgress.value = progress
+                    if (progress != null && junctionSettings.value.let { it.enabled && it.learnWaits }) {
+                        val fixTime = fix.elapsedRealtimeMillis?.takeIf { SystemClock.elapsedRealtime() - it in 0..6_000 }
+                        signalWaitRecorder.update(
+                            travelledMetres = progress.projectedDistanceAlongMetres,
+                            matchErrorMetres = progress.distanceFromRouteMetres,
+                            accuracyMetres = fix.accuracyMetres,
+                            speed = fix.speedMetresPerSecond?.takeIf {
+                                (fix.speedAccuracyMetresPerSecond ?: 0f) in 0f..1.5f
+                            },
+                            fixTimeMillis = fixTime,
+                            wallTimeMillis = System.currentTimeMillis(),
+                        )?.let(signalWaitStore::add)
+                    }
                     mutableAdaptiveLaneGuidance.value = progress?.let {
                         calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
                     }
@@ -278,7 +321,11 @@ class AppViewModel(context: Context) : ViewModel() {
             mutableRouteError.value = null
             mutableRouteTrafficState.value = null
             try {
-                val engine: RoutingEngine = ValhallaRoutingEngine(settings.value.routingServerUrl)
+                val engine: RoutingEngine = ValhallaRoutingEngine(
+                    settings.value.routingServerUrl,
+                    trafficLightAware = junctionOptions.enabled,
+                    useStockValhallaSpeeds = junctionOptions.useStockValhallaSpeeds,
+                )
                 val candidates = engine.calculate(origin, destination, preferences = preferences)
                 var routesForScoring = candidates.routes
                 var trafficState: RouteTrafficState? = null
@@ -320,23 +367,19 @@ class AppViewModel(context: Context) : ViewModel() {
                 val standard = RouteScorer.rank(routesForScoring, preferences)
                 val junctionRanked = if (junctionOptions.enabled) {
                     val eligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
-                    when {
-                        eligible.size < 2 -> (eligible.ifEmpty { standard }).map { route ->
-                            route.copy(selectionReason = "Traffic-light avoidance is on. No distinct alternative met the extra-time and road preferences.")
+                    if (eligible.isEmpty()) standard else try {
+                        val analyses = junctionRepository.analyse(eligible)
+                        JunctionSelector.rank(routesForScoring, analyses, junctionOptions, standard, preferences) { approach, arrival ->
+                            signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
                         }
-                        else -> try {
-                            val analyses = junctionRepository.analyse(eligible)
-                            JunctionSelector.rank(routesForScoring, analyses, junctionOptions, standard, preferences)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            val reason = (failure as? JunctionDataUnavailable)?.reason ?: "junction estimates were unavailable"
-                            // The junction detour limit still applies when comparison data is missing.
-                            val standardWithinLimit = eligible.firstOrNull { it.points == standard.first().points }
-                                ?: eligible.first()
-                            (listOf(standardWithinLimit) + eligible.filter { it.id != standardWithinLimit.id }).map {
-                                it.copy(selectionReason = "Traffic-light avoidance could not compare routes because $reason.")
-                            }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        val reason = (failure as? JunctionDataUnavailable)?.reason ?: "junction estimates were unavailable"
+                        val standardWithinLimit = eligible.firstOrNull { it.points == standard.first().points }
+                            ?: eligible.first()
+                        (listOf(standardWithinLimit) + eligible.filter { it.id != standardWithinLimit.id }).map {
+                            it.copy(selectionReason = "Signal delay unavailable because $reason. Showing the router's estimate.")
                         }
                     }
                 } else standard
@@ -347,7 +390,7 @@ class AppViewModel(context: Context) : ViewModel() {
                 mutableRouteTrafficState.value = trafficState
                 mutableRouteIndex.value = 0
                 if (mutableNavigationMode.value == NavigationMode.GPS) {
-                    tracker = RouteProgressTracker(bundle.routes[0])
+                    startGpsProgress(bundle.routes[0])
                     location.value?.let { fix ->
                         val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
                         mutableNavigationProgress.value = progress
@@ -377,7 +420,7 @@ class AppViewModel(context: Context) : ViewModel() {
             return false
         }
         stopNavigation()
-        tracker = RouteProgressTracker(route)
+        startGpsProgress(route)
         mutableNavigationMode.value = NavigationMode.GPS
         val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
         mutableNavigationProgress.value = progress
@@ -385,6 +428,12 @@ class AppViewModel(context: Context) : ViewModel() {
             calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
         }
         return true
+    }
+
+    private fun startGpsProgress(route: dev.roadlogic.app.routing.RoutePlan) {
+        val routeTracker = RouteProgressTracker(route)
+        tracker = routeTracker
+        signalWaitRecorder.start(route.signalDelay?.waits.orEmpty(), routeTracker.geometryLengthMetres)
     }
 
     fun startSimulation(speedMetresPerSecond: Float) {
@@ -421,6 +470,7 @@ class AppViewModel(context: Context) : ViewModel() {
         simulationJob?.cancel()
         simulationJob = null
         tracker = null
+        signalWaitRecorder.discardCrossing()
         laneGuidanceController.reset()
         mutableNavigationMode.value = NavigationMode.NONE
         mutableNavigationProgress.value = null

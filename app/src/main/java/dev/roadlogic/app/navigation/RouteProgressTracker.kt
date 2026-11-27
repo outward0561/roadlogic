@@ -21,6 +21,8 @@ data class NavigationProgress(
     val maneuverKey: String?,
     val offRoute: Boolean,
     val completed: Boolean,
+    val projectedDistanceAlongMetres: Double = 0.0,
+    val distanceFromRouteMetres: Double = Double.POSITIVE_INFINITY,
 )
 
 class RouteProgressTracker(private val route: RoutePlan) {
@@ -60,7 +62,9 @@ class RouteProgressTracker(private val route: RoutePlan) {
             alongMetres = max(alongMetres, nearest.distanceAlongMetres)
         }
         val remaining = (geometryLengthMetres - alongMetres).coerceAtLeast(0.0)
-        val duration = route.durationSeconds * remaining / geometryLengthMetres
+        val fraction = alongMetres / geometryLengthMetres
+        val duration = route.durationSeconds * remaining / geometryLengthMetres +
+            (route.signalDelay?.additionalSecondsRemaining(fraction) ?: 0.0)
         val nextIndex = route.maneuvers.indexOfFirst { maneuver ->
             cumulative[maneuver.beginShapeIndex] >= alongMetres - 3.0
         }
@@ -81,6 +85,8 @@ class RouteProgressTracker(private val route: RoutePlan) {
             maneuverKey = next?.let { "${route.id}:${it.beginShapeIndex}:${it.type}" },
             offRoute = distantFixes >= 3,
             completed = usableFix && remaining < 15.0 && distanceMetres(position, route.points.last()) < 25.0,
+            projectedDistanceAlongMetres = nearest.distanceAlongMetres,
+            distanceFromRouteMetres = nearest.distanceFromRouteMetres,
         )
     }
 

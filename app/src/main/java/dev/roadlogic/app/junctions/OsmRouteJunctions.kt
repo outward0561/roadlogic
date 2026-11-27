@@ -9,18 +9,24 @@ import kotlin.math.hypot
 /** Matches signals to the route via a mapped vehicle approach, in travel order. */
 internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
     private data class Node(val id: Long, val point: Coordinates, val tags: JsonObject?)
-    private data class Way(val nodes: List<Long>, val roundabout: Boolean)
+    private data class Way(val id: Long, val nodes: List<Long>, val roundabout: Boolean)
     private data class Approach(val way: Way, val index: Int)
-    private data class Match(val node: Node, val metresAlong: Double, val pedestrianCrossing: Boolean)
+    private data class Match(
+        val node: Node,
+        val metresAlong: Double,
+        val pedestrianCrossing: Boolean,
+        val approach: SignalApproach?,
+    )
 
     private val nodes = elements.filter { it["type"].asString == "node" }.associate { item ->
         val id = item["id"].asLong
         id to Node(id, Coordinates(item["lat"].asDouble, item["lon"].asDouble), item.getAsJsonObject("tags"))
     }
-    private val ways = elements.filter { it["type"].asString == "way" }.mapNotNull { item ->
+    private val osmWays = elements.filter { it["type"].asString == "way" }
+    private val ways = osmWays.mapNotNull { item ->
         val tags = item.getAsJsonObject("tags")
         if (tags?.get("highway")?.asString !in VEHICLE_HIGHWAYS) return@mapNotNull null
-        Way(item.getAsJsonArray("nodes").map { it.asLong }, tags?.get("junction")?.asString == "roundabout")
+        Way(item["id"].asLong, item.getAsJsonArray("nodes").map { it.asLong }, tags?.get("junction")?.asString == "roundabout")
     }
     private val junctions = nodes.values.filter { isSignal(it) || it.tag("highway") == "mini_roundabout" }
     private val junctionIds = junctions.mapTo(hashSetOf()) { it.id }
@@ -29,6 +35,12 @@ internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
             if (id in junctionIds) getOrPut(id) { mutableListOf() }.add(Approach(way, index))
         }
     }
+
+    private val pedestrianAndCyclistNodes = osmWays.asSequence()
+        .filter { it.getAsJsonObject("tags")?.get("highway")?.asString in NON_VEHICLE_HIGHWAYS }
+        .flatMap { it.getAsJsonArray("nodes").asSequence().map { node -> node.asLong } }
+        .filter { it in junctionIds }
+        .toSet()
 
     fun analyse(route: RoutePlan): JunctionAnalysis {
         val line = RouteLine(route.points)
@@ -43,42 +55,59 @@ internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
                 node.tag("traffic_signals") !in NON_CONTROLLING_SIGNALS
             val direction = node.tag("traffic_signals:direction")
             val approaches = connectedWays[node.id].orEmpty()
-            fun approachesFrom(step: Int) = approaches.any { (way, index) ->
-                matchesApproach(line, atNode, way, index, step)
-            }
+            fun approachesFrom(step: Int) = approaches.mapNotNull { (way, index) ->
+                SignalApproach(node.id, way.id, forward = step < 0)
+                    .takeIf { matchesApproach(line, atNode, way, index, step) }
+            }.distinct()
+            val forward = approachesFrom(-1)
+            val backward = approachesFrom(1)
             val incoming = when (direction) {
-                null, "both" -> approachesFrom(-1) || approachesFrom(1)
-                "forward" -> approachesFrom(-1)
-                "backward" -> approachesFrom(1)
-                else -> false
+                null, "both" -> forward + backward
+                "forward" -> forward
+                "backward" -> backward
+                else -> emptyList()
             }
             if (isSignal(node)) {
-                if (appliesToVehicles && incoming) {
-                    confirmed += Match(node, atNode, node.tag("crossing") == "traffic_signals" ||
-                        node.tag("highway") == "crossing")
+                if (appliesToVehicles && incoming.isNotEmpty()) {
+                    confirmed += Match(
+                        node, atNode, node.tag("crossing") == "traffic_signals" || node.tag("highway") == "crossing",
+                        incoming.singleOrNull(),
+                    )
                 } else if (appliesToVehicles) {
                     val oppositeDirection = when (direction) {
-                        "forward" -> approachesFrom(1)
-                        "backward" -> approachesFrom(-1)
+                        "forward" -> backward.isNotEmpty()
+                        "backward" -> forward.isNotEmpty()
                         else -> false
                     }
-                    if (!oppositeDirection) uncertain++
+                    val pedestrianOnly = approaches.isEmpty() && node.id in pedestrianAndCyclistNodes
+                    if (!oppositeDirection && !pedestrianOnly) uncertain++
                 }
-            } else if (incoming) {
+            } else if (incoming.isNotEmpty()) {
                 miniRoundabouts++
             }
         }
 
-        val groups = mutableListOf<Match>()
+        val groups = mutableListOf<MutableList<Match>>()
         for (signal in confirmed.sortedBy { it.metresAlong }) {
-            // Collapse adjacent heads only when joined on a mapped way through the junction.
-            // Crossing signals stay separate. The first head bounds the group size.
-            val group = groups.lastOrNull()
-            if (group == null || signal.metresAlong - group.metresAlong > 30 ||
-                signal.pedestrianCrossing || group.pedestrianCrossing ||
-                !directlyConnected(group.node.id, signal.node.id)) {
-                groups += signal
+            // Group nearby heads only when a mapped road connects them through this junction.
+            val previous = groups.lastOrNull()
+            val first = previous?.first()
+            if (previous != null && first != null && !first.pedestrianCrossing && !signal.pedestrianCrossing &&
+                signal.metresAlong - first.metresAlong <= 30 &&
+                connectedWithinJunction(previous.last().node.id, signal.node.id)) {
+                previous.add(signal)
+            } else {
+                groups.add(mutableListOf(signal))
             }
+        }
+        val passages = groups.map { group ->
+            val first = group.first()
+            MappedSignal(
+                approach = first.approach,
+                routeFraction = first.metresAlong / line.length,
+                // Valhalla's explicit turn-time credit only applies to highway=traffic_signals nodes.
+                valhallaSignalNodes = group.count { it.node.tag("highway") == "traffic_signals" },
+            )
         }
 
         val unsignalisedCircles = ways.count { way ->
@@ -88,12 +117,23 @@ internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
                     followsRingEdge(line, first, second)
                 }
         }
-        return JunctionAnalysis(groups.size, miniRoundabouts + unsignalisedCircles, uncertain)
+        return JunctionAnalysis(passages, miniRoundabouts + unsignalisedCircles, uncertain)
     }
 
-    private fun directlyConnected(first: Long, second: Long): Boolean =
+    private fun connectedWithinJunction(first: Long, second: Long): Boolean =
         connectedWays[first].orEmpty().any { (way, index) ->
-            way.nodes.getOrNull(index - 1) == second || way.nodes.getOrNull(index + 1) == second
+            listOf(-1, 1).any direction@{ step ->
+                var current = index
+                var distance = 0.0
+                while (current + step in way.nodes.indices && distance <= 30.0) {
+                    val from = nodes[way.nodes[current]] ?: break
+                    current += step
+                    val to = nodes[way.nodes[current]] ?: break
+                    distance += metres(from.point, to.point)
+                    if (to.id == second && distance <= 30.0) return@direction true
+                }
+                false
+            }
         }
 
     private fun matchesApproach(line: RouteLine, atNode: Double, way: Way, index: Int, step: Int): Boolean {
@@ -184,6 +224,7 @@ internal class OsmRouteJunctions(elements: Iterable<JsonObject>) {
             "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link",
             "service", "living_street", "road", "track",
         )
+        val NON_VEHICLE_HIGHWAYS = setOf("footway", "pedestrian", "cycleway", "steps", "path", "bridleway")
         val NON_CONTROLLING_SIGNALS = setOf("blinker", "warning", "pedestrian", "cyclist")
 
         fun metres(a: Coordinates, b: Coordinates): Double = DEGREES_TO_METRES * hypot(

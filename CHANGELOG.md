@@ -82,3 +82,9 @@ Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlo
 - Recalculate the preview after junction preferences change and ask Valhalla for up to two alternatives.
 - Compare mapped signal approaches with each candidate, using a bounded Overpass query and cached results.
 - Consider uncertain signals conservatively when comparing alternatives. Show the outcome and estimated counts in the route details.
+
+## 0.1.4 — Model traffic-light waits in route ETAs
+
+- Show expected signal junctions and total signal wait for each candidate route.
+- Compare adjusted ETAs within a five-minute limit on the original Valhalla times. Credit the signal time already estimated in stock Valhalla.
+- Add configurable expected waits with a 15-second default, and optional local GPS learning by approach, time and weekday.

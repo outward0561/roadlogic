@@ -41,8 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.roadlogic.app.junctions.JunctionSettings
 import dev.roadlogic.app.routing.RoutingMode
 import dev.roadlogic.app.search.DestinationSearchState
+import kotlin.math.roundToInt
 
 @Composable
 fun RoadLogicApp(
@@ -184,7 +186,7 @@ private fun MapScreen(
                 if (panelsCollapsed) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         val preview = routeBundle?.routes?.getOrNull(routeIndex)
-                        Text(preview?.let { "${formatDistance(it.distanceMetres, settings.units)} · ${formatDuration(it.durationSeconds)}" } ?: "Route details", style = MaterialTheme.typography.titleMedium)
+                        Text(preview?.let { "${formatDistance(it.distanceMetres, settings.units)} · ${formatDuration(it.estimatedDurationSeconds)}" } ?: "Route details", style = MaterialTheme.typography.titleMedium)
                         Text("Swipe up for route details", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
@@ -292,7 +294,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             Text("Junction Preferences", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(junctionSettings.enabled, { model.setJunctionSettings(junctionSettings.copy(enabled = it)) })
-                Text("Avoid traffic lights · Mild (15 sec preference penalty)")
+                Text("Account for traffic-light delays")
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -302,9 +304,41 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 )
                 Text("Prefer unsignalised roundabouts")
             }
-            Text("Maximum extra journey time: ${junctionSettings.extraMinutes} min")
-            Slider(value = junctionSettings.extraMinutes.toFloat(), onValueChange = { model.setJunctionSettings(junctionSettings.copy(extraMinutes = it.toInt())) }, valueRange = 0f..15f, steps = 14)
-            Text("Compares available routes using mapped signals and your extra-time limit. Route details show why the recommendation changed or stayed the same.", style = MaterialTheme.typography.bodySmall)
+            if (junctionSettings.enabled) {
+                Text("Expected wait per signal junction · ${junctionSettings.defaultWaitSeconds} sec")
+                Slider(
+                    value = junctionSettings.defaultWaitSeconds.toFloat(),
+                    onValueChange = { model.setJunctionSettings(junctionSettings.copy(defaultWaitSeconds = it.roundToInt())) },
+                    valueRange = 0f..JunctionSettings.MAX_WAIT_SECONDS.toFloat(),
+                    steps = JunctionSettings.MAX_WAIT_SECONDS - 1,
+                )
+                Text("The default 15 sec assumes a 27 sec wait when you hit red and about a 56% chance of hitting red. Adjust it for your journeys.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Maximum extra router time · ${junctionSettings.extraMinutes} min")
+                Slider(
+                    value = junctionSettings.extraMinutes.toFloat(),
+                    onValueChange = { model.setJunctionSettings(junctionSettings.copy(extraMinutes = it.roundToInt())) },
+                    valueRange = 0f..JunctionSettings.MAX_EXTRA_MINUTES.toFloat(),
+                    steps = JunctionSettings.MAX_EXTRA_MINUTES - 1,
+                )
+                if (!settings.routingServerUrl.trimEnd('/').equals("https://valhalla1.openstreetmap.de", ignoreCase = true)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(junctionSettings.useStockValhallaSpeeds, {
+                            model.setJunctionSettings(junctionSettings.copy(useStockValhallaSpeeds = it))
+                        })
+                        Text("Use base road speeds on this stock Valhalla server")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(junctionSettings.learnWaits, {
+                        model.setJunctionSettings(junctionSettings.copy(learnWaits = it))
+                    })
+                    Text("Learn signal waits from GPS journeys")
+                }
+                Text("Optional. RoadLogic keeps average waits on this device by approach, time of day and weekday.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = model::clearSignalWaitHistory) { Text("Clear learned signal waits") }
+            }
             Text("Routing mode", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(RoutingMode.FASTEST, RoutingMode.BALANCED).forEach { mode ->

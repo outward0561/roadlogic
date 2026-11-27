@@ -99,10 +99,24 @@ fun RoutePanel(
         return
     }
 
-    Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.durationSeconds)}", style = MaterialTheme.typography.titleMedium)
+    Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
     if (route.selectionReason.isNotBlank()) {
         Text(route.selectionReason, style = MaterialTheme.typography.bodySmall)
-        Text("Estimated time is shown above; preference penalties only affect route ranking.", style = MaterialTheme.typography.labelSmall)
+    }
+    route.signalDelay?.let { delay ->
+        Text("${delay.junctionCount} estimated signal junctions · ${formatSignalWait(delay.expectedSeconds)} expected wait",
+            style = MaterialTheme.typography.bodySmall)
+        if (route.usesStockValhallaSpeeds) {
+            Text("Router time ${formatDuration(route.durationSeconds)} · ${formatSignalWait(delay.additionalSeconds)} added",
+                style = MaterialTheme.typography.labelSmall)
+        }
+        if (delay.uncertainJunctions > 0) {
+            Text("${delay.uncertainJunctions} possible signals could not be matched confidently.",
+                style = MaterialTheme.typography.labelSmall)
+        }
+        if (delay.waits.any { it.learned }) {
+            Text("Includes waits learned from your recent GPS journeys.", style = MaterialTheme.typography.labelSmall)
+        }
     }
     if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
     if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {
@@ -111,7 +125,15 @@ fun RoutePanel(
                 FilterChip(
                     selected = index == selectedIndex,
                     onClick = { model.selectRoute(index) },
-                    label = { Text("Route ${index + 1} · ${formatDuration(alternative.durationSeconds)}") },
+                    label = {
+                        Column {
+                            Text("Route ${index + 1} · ${formatDuration(alternative.estimatedDurationSeconds)}")
+                            alternative.signalDelay?.let {
+                                Text("${it.junctionCount} signals · ${formatSignalWait(it.expectedSeconds)} wait",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -306,6 +328,11 @@ fun formatDuration(seconds: Double): String {
     val minutes = (seconds / 60).roundToInt().coerceAtLeast(0)
     val hours = minutes / 60
     return if (hours > 0) "${hours}h ${minutes % 60}m" else "${minutes} min"
+}
+
+private fun formatSignalWait(seconds: Double): String {
+    val total = seconds.roundToInt().coerceAtLeast(0)
+    return if (total >= 60) "${total / 60} min ${total % 60} sec" else "$total sec"
 }
 
 fun formatArrival(epochMillis: Long): String = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
