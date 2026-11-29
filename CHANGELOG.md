@@ -6,6 +6,7 @@
 - When ordinary routes share a difficult right turn, check a mapped left exit with Valhalla and compare the resulting route against the configured real journey time limit.
 - Show the crossing check in the collapsed preview and wait for it to finish before starting guidance with avoidance enabled.
 - Add a Fordbridge replay using recorded routes and the bundled OSM junctions, speed limits and traffic calming.
+- [CI run 46324866334](https://github.com/outward0561/roadlogic/actions/runs/46324866334) passed 131 JVM and 35 Android 10 emulator tests with two optional skips. [Download the debug APK](https://github.com/outward0561/roadlogic/actions/runs/46324866334/artifacts/15336175480).
 
 ## 0.1.13 — Improve right-turn avoidance matching
 
