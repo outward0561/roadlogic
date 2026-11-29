@@ -5,6 +5,7 @@
 - Fixed cross-traffic ranking so incomplete matching for one alternative no longer blocks comparisons between verified routes. The standard selected route is always analysed as the detour baseline; incomplete alternatives are never treated as clear and the route preview explains when matching is uncertain.
 - Applied mapped unsignalised-roundabout preference during cross-traffic ranking with a conservative five-second score adjustment that does not change displayed ETA. The adjustment remains behind the configured hard detour limit.
 - Added regression tests for an avoided busy-road right turn with a roundabout alternative, incomplete route data, baseline confidence, and roundabout preference toggling.
+- Verified in [CI run 46298176707](https://github.com/outward0561/roadlogic/actions/runs/46298176707): 128 JVM and 35 Android 10 emulator tests passed with zero failures/errors (one optional skip in each suite). The build uploaded the [0.1.12 APK artifact](https://github.com/outward0561/roadlogic/actions/runs/46298176707/artifacts/15324269858).
 
 ## 0.1.11 — UK speed limits and traffic-calming ETA
 
