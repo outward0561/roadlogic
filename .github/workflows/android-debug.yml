@@ -36,6 +36,7 @@ jobs:
           api-level: 29
           arch: x86_64
           target: default
+          disk-size: 4096M
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.liveOsm=${{ inputs.live_osm || 'false' }}
       - name: Verify APK and summarise tests
