@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.13 — Improve right-turn avoidance matching
+
+- Detect legal opposing traffic directly on the route's target arm, including when the main road is split across OSM way IDs at the junction.
+- Keep mapped secondary roads eligible for busy-road avoidance at late hours; time of day still changes estimated crossing wait rather than changing their road class.
+- Treat turns from a lower road class onto a higher-class main road as minor-road exits, even when the side road itself carries notable traffic.
+- Add regression coverage for a split OSM main road and a 23:00 route calculation.
+
 ## 0.1.12 — Cross-traffic route selection
 
 - Fixed cross-traffic ranking so incomplete matching for one alternative no longer blocks comparisons between verified routes. The standard selected route is always analysed as the detour baseline; incomplete alternatives are never treated as clear and the route preview explains when matching is uncertain.

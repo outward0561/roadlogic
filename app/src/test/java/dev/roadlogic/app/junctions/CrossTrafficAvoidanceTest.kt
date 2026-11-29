@@ -49,6 +49,30 @@ class CrossTrafficAvoidanceTest {
         assertTrue(analysis.passages.single().routeFraction in 0.0..1.0)
     }
 
+    @Test fun rightTurnIsDetectedWhenMainRoadIsSplitIntoSeparateOsmWaysAtTheJunction() {
+        // OSM commonly splits a road at an intersection, so the eastbound route arm and its
+        // opposing traffic may not share a way ID with the westbound arm.
+        val split = OsmRouteJunctions(JsonParser.parseString("""
+            [
+              {"type":"node","id":1,"lat":${west.latitude},"lon":${west.longitude}},
+              {"type":"node","id":2,"lat":${centre.latitude},"lon":${centre.longitude}},
+              {"type":"node","id":3,"lat":${east.latitude},"lon":${east.longitude}},
+              {"type":"node","id":4,"lat":${south.latitude},"lon":${south.longitude}},
+              {"type":"node","id":5,"lat":${north.latitude},"lon":${north.longitude}},
+              {"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"secondary","ref":"B4114"}},
+              {"type":"way","id":11,"nodes":[2,3],"tags":{"highway":"secondary","ref":"B4114"}},
+              {"type":"way","id":20,"nodes":[4,2,5],"tags":{"highway":"residential"}}
+            ]
+        """.trimIndent()).asJsonArray.map { it.asJsonObject })
+
+        val analysis = split.analyseCrossTraffic(
+            route("split-road", listOf(south, centre, east)), atMillis = weekdayNight(),
+        )
+
+        assertEquals(1, analysis.junctionCount)
+        assertEquals(CrossTrafficManoeuvre.RIGHT_FROM_MINOR, analysis.passages.single().manoeuvre)
+    }
+
     @Test fun straightCrossingOfTwoWayMainRoadIsEstimatedEvenOnOneContinuousMinorWay() {
         val analysis = network().analyseCrossTraffic(route("straight", listOf(south, centre, north)), atMillis = weekdayMorning())
         assertEquals(1, analysis.junctionCount)
@@ -134,6 +158,7 @@ class CrossTrafficAvoidanceTest {
         val rush = model.estimate(1, "primary", 2, weekdayMorning(), 7.5, oneWay = false)
         val night = model.estimate(1, "primary", 2, weekdayNight(), 7.5, oneWay = false)
         assertTrue(rush.waitSeconds > night.waitSeconds)
+        assertTrue(model.isBusy(10, "secondary", 2, weekdayNight(), oneWay = false))
 
         assertFalse(model.isBusy(9, "residential", 2, weekdayMorning(), oneWay = false))
         val observed = CrossTrafficWaitModel(

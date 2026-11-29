@@ -131,8 +131,10 @@ internal class CrossTrafficWaitModel(
             defaultFlowPerDirection(roadClass, lanes) * (if (oneWay) 1.0 else 2.0) * timeOfWeekFactor(local)
         }
         return when (roadClass) {
-            "trunk", "primary" -> flow >= 120.0
-            "secondary" -> flow >= 600.0
+            // These are strategic roads by mapped class, including at quiet hours. Time of day
+            // and measured flow still change the expected wait below; they should not make a
+            // secondary road cease to count as a main road solely because it is late at night.
+            "motorway", "trunk", "primary", "secondary" -> true
             "tertiary" -> flow >= 900.0 || (lanes ?: 0) >= 4
             // Quiet residential streets stay out of scope unless a real flow source reports
             // unusually high traffic. OSM road class alone never labels them busy.

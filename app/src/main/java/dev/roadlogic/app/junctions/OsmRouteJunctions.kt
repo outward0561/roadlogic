@@ -213,8 +213,14 @@ internal class OsmRouteJunctions(
             val fromIsBusy = waitModel.isBusy(from.arm.way.id, fromClass, from.arm.way.lanes, atJunctionMillis, from.arm.way.oneWay)
             val toIsBusy = waitModel.isBusy(to.arm.way.id, toClass, to.arm.way.lanes, atJunctionMillis, to.arm.way.oneWay)
 
-            val rightFromMinor = !fromIsBusy && toIsBusy && cross < -MIN_TURN_CROSS &&
-                !to.arm.way.oneWay && hasOpposingTraffic(roadArmsByNode[node.id].orEmpty(), to.arm.way.id)
+            val fromIsMinor = isMinorRoadComparedWith(fromClass, toClass) || !fromIsBusy
+            // The route's outbound arm itself is where opposing vehicles approach from. Requiring
+            // both sides of that road to share one OSM way ID misses common mapping splits at
+            // junctions (and at changes in name/ref/class). A legal reverse movement on this
+            // arm is sufficient evidence of oncoming traffic; one-way arms remain exempt.
+            val hasOncomingTraffic = permitsTravel(to.arm.way, -to.arm.step)
+            val rightFromMinor = fromIsMinor && toIsBusy && cross < -MIN_TURN_CROSS &&
+                !to.arm.way.oneWay && hasOncomingTraffic
             val straightAcrossMain = !fromIsBusy && !toIsBusy && dot > STRAIGHT_DOT &&
                 hasOpposingMainRoadFlows(roadArmsByNode[node.id].orEmpty(), incomingVector, waitModel, atJunctionMillis)
             if (!rightFromMinor && !straightAcrossMain) continue
@@ -268,12 +274,16 @@ internal class OsmRouteJunctions(
         )
     }
 
-    private fun hasOpposingTraffic(arms: List<RoadArm>, wayId: Long): Boolean {
-        val wayArms = arms.filter { it.way.id == wayId }
-        val approaches = wayArms.filter { arm -> permitsTravel(arm.way, -arm.step) }
-        return approaches.size >= 2 && approaches.any { first ->
-            approaches.any { second -> first !== second && vectorOutward(first).dot(vectorOutward(second)) < -0.7 }
-        }
+    private fun isMinorRoadComparedWith(fromClass: String, toClass: String): Boolean =
+        roadHierarchy(fromClass) < roadHierarchy(toClass)
+
+    private fun roadHierarchy(roadClass: String): Int = when (roadClass) {
+        "motorway", "trunk" -> 5
+        "primary" -> 4
+        "secondary" -> 3
+        "tertiary" -> 2
+        "unclassified", "residential", "living_street", "service" -> 1
+        else -> 0
     }
 
     private fun hasOpposingMainRoadFlows(
