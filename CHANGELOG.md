@@ -6,7 +6,7 @@
 - Honor a longer cooldown only after HTTP 429, using `Retry-After` when supplied and a one-minute fallback otherwise.
 - Changed the preference key so existing installs do not carry forward a stale cooldown from earlier versions.
 - Added deterministic tests for transient failures, actual rate limits, and remaining retry-time formatting.
-- CI validation and APK artifact are pending.
+- [CI run 46225197332](https://github.com/outward0561/roadlogic/actions/runs/46225197332) passed 112 JVM tests and 28 Android emulator tests (zero failures/errors; one optional skip per suite), built the debug APK, and uploaded it as artifact [15295477738](https://github.com/outward0561/roadlogic/actions/runs/46225197332/artifacts/15295477738).
 
 ## Unreleased — historic cross-traffic counts and offline zones
 
