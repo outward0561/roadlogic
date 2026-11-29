@@ -6,6 +6,8 @@ The national Geofabrik input matched the publisher's checksum. The 27 November 2
 
 Desktop replays of recorded Valhalla geometries used the snapshot graph for Birmingham, Cardiff, Belfast and Glasgow to Edinburgh. The Birmingham replay changed the recommendation after examining three candidates. Android tests exercise the actual SQLite reader with a fresh cache and an Overpass client configured to return HTTP 502, plus the four-nation coverage checks, missing and corrupt files, rate limits and reuse of saved junction data.
 
+GitHub Actions [run 46237958960](https://github.com/outward0561/roadlogic/actions/runs/46237958960) passed 118 JVM tests (zero failures/errors, one optional skip) and 34 Android 10 emulator tests (zero failures/errors, one optional skip). It verified the 719-tile snapshot and built a 384,128,674-byte debug APK. The [APK artifact](https://github.com/outward0561/roadlogic/actions/runs/46237958960/artifacts/15301141002) is a 330,354,515-byte ZIP. The emulator initially could not start because the hosted runner lacked 534 MB of the required temporary disk space; CI now frees unused preinstalled toolchains and checks for at least 9 GiB before emulator startup. No physical-phone or driving validation is claimed.
+
 Run unit tests and build the debug APK with:
 
 ```sh

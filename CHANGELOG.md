@@ -7,6 +7,7 @@
 - Use saved DfT traffic counts during scoring and refresh available counts separately from route calculation.
 - Add deterministic Android tests for a Birmingham journey with an unavailable junction service, coverage in all four UK nations, a damaged data file, cached topology and provider rate limits.
 - The included OSM snapshot is dated 27 November 2026. All 719 tiles passed checksum and SQLite integrity checks. The compressed junction files total 300,088,373 bytes.
+- [CI run 46237958960](https://github.com/outward0561/roadlogic/actions/runs/46237958960) passed 118 JVM tests and 34 Android 10 emulator tests (zero failures/errors; one optional skip per suite), verified the packaged snapshot, and uploaded the [0.1.10 debug APK](https://github.com/outward0561/roadlogic/actions/runs/46237958960/artifacts/15301141002). CI now frees unused runner toolchains and checks available disk before launching the emulator.
 
 ## 0.1.9 — Reduce route junction query timeouts
 
