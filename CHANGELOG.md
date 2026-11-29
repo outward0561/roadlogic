@@ -6,6 +6,7 @@
 - Keep mapped secondary roads eligible for busy-road avoidance at late hours; time of day still changes estimated crossing wait rather than changing their road class.
 - Treat turns from a lower road class onto a higher-class main road as minor-road exits, even when the side road itself carries notable traffic.
 - Add regression coverage for a split OSM main road and a 23:00 route calculation.
+- [CI run 46320291362](https://github.com/outward0561/roadlogic/actions/runs/46320291362) passed 129 JVM and 35 Android 10 emulator tests (one optional skip each), built the 543,912,864-byte APK and uploaded [artifact 15333783000](https://github.com/outward0561/roadlogic/actions/runs/46320291362/artifacts/15333783000).
 
 ## 0.1.12 — Cross-traffic route selection
 
