@@ -50,12 +50,14 @@ class JunctionPackTest {
         assertNull(result[1].crossTraffic)
     }
 
-    @Test fun incompleteRouteAnalysisKeepsTheExistingRecommendation() {
+    @Test fun incompleteBaselineKeepsTheExistingRecommendationWithAReason() {
         val first = route("first", 52.5)
         val second = route("second", 52.6)
         val current = listOf(second, first)
         val unverified = mapOf("first" to CrossTrafficRouteAnalysis(emptyList(), dataAvailable = false))
-        assertEquals(current, CrossTrafficSelector.rank(listOf(first, second), unverified, CrossTrafficSettings(), current))
+        val ranked = CrossTrafficSelector.rank(listOf(first, second), unverified, CrossTrafficSettings(), current)
+        assertEquals(current.map { it.id }, ranked.map { it.id })
+        assertTrue(ranked.first().selectionReason.contains("could not verify"))
     }
 
     private fun route(id: String, latitude: Double) = RoutePlan(

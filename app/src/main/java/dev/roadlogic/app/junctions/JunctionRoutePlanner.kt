@@ -32,10 +32,15 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
             crossTraffic.enabled -> standard
             else -> return JunctionRouteRecommendation(standard)
         }
-        if (eligible.isEmpty()) return JunctionRouteRecommendation(standard)
+        // Always analyse the route already chosen by the ordinary router/scorer. It is the
+        // reference ETA for the hard detour cap and must not disappear just because another
+        // candidate is faster or the pool was filtered by a separate junction preference.
+        val analysisRoutes = (eligible + listOfNotNull(standard.firstOrNull()))
+            .distinctBy { it.id }
+        if (analysisRoutes.isEmpty()) return JunctionRouteRecommendation(standard)
 
         val data = try {
-            repository.analyseRoutes(eligible, crossTraffic.enabled, atMillis = departureMillis, allowOnline = allowOnline)
+            repository.analyseRoutes(analysisRoutes, crossTraffic.enabled, atMillis = departureMillis, allowOnline = allowOnline)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: JunctionDataUnavailable) {
@@ -65,22 +70,34 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
 
         val signals = data.assessments.mapValues { it.value.signals }
         val signalRanked = JunctionSelector.rank(
-            eligible, signals, junction, standard, preferences, departureMillis, learnedWait,
+            analysisRoutes, signals, junction, standard, preferences, departureMillis, learnedWait,
         )
         if (!crossTraffic.enabled) return JunctionRouteRecommendation(signalRanked, bundledDate = data.bundledDate)
 
         val crossings = data.assessments.mapValues { it.value.crossTraffic }
-        if (eligible.any { crossings[it.id]?.dataAvailable != true }) {
-            return JunctionRouteRecommendation(signalRanked,
-                "Busy-road crossing preference unavailable because road matching was incomplete.",
-                data.bundledDate, data.trafficRoadways,
-            )
-        }
         val annotated = if (junction.enabled) {
-            JunctionSelector.annotateRoutes(eligible, signals, junction, departureMillis, learnedWait) ?: eligible
-        } else eligible
+            JunctionSelector.annotateRoutes(analysisRoutes, signals, junction, departureMillis, learnedWait) ?: analysisRoutes
+        } else analysisRoutes
+        val ranked = CrossTrafficSelector.rank(
+            annotated,
+            crossings,
+            crossTraffic,
+            signalRanked,
+            preferences,
+            roundaboutsByRoute = signals.mapValues { it.value.roundabouts },
+            preferRoundabouts = junction.preferRoundabouts,
+        )
+        val baselineId = signalRanked.firstOrNull()?.id
+        val baselineVerified = baselineId != null && crossings[baselineId]?.dataAvailable == true
+        val incompleteAlternative = analysisRoutes.any { crossings[it.id]?.dataAvailable != true }
+        val notice = when {
+            !baselineVerified -> "Busy-road crossing avoidance could not verify the standard route, so it was kept."
+            incompleteAlternative -> "Some alternatives could not be checked for busy-road crossings and were excluded from automatic selection."
+            else -> null
+        }
         return JunctionRouteRecommendation(
-            CrossTrafficSelector.rank(annotated, crossings, crossTraffic, signalRanked, preferences),
+            ranked,
+            notice,
             bundledDate = data.bundledDate,
             trafficRoadways = data.trafficRoadways,
         )

@@ -320,7 +320,7 @@ private fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
                 Checkbox(
                     checked = junctionSettings.preferRoundabouts,
                     onCheckedChange = { model.setJunctionSettings(junctionSettings.copy(preferRoundabouts = it)) },
-                    enabled = junctionSettings.enabled,
+                    enabled = junctionSettings.enabled || junctionSettings.avoidCrossTraffic,
                 )
                 Text("Prefer unsignalised roundabouts")
             }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.12 — Cross-traffic route selection
+
+- Fixed cross-traffic ranking so incomplete matching for one alternative no longer blocks comparisons between verified routes. The standard selected route is always analysed as the detour baseline; incomplete alternatives are never treated as clear and the route preview explains when matching is uncertain.
+- Applied mapped unsignalised-roundabout preference during cross-traffic ranking with a conservative five-second score adjustment that does not change displayed ETA. The adjustment remains behind the configured hard detour limit.
+- Added regression tests for an avoided busy-road right turn with a roundabout alternative, incomplete route data, baseline confidence, and roundabout preference toggling.
+
 ## 0.1.11 — UK speed limits and traffic-calming ETA
 
 - Add an ODbL-licensed UK OSM road-attribute bundle and reproducible Geofabrik importer for explicit and direction-specific speed limits and traffic-calming features.

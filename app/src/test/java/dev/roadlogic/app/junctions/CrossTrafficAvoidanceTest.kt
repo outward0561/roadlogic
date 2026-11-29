@@ -178,6 +178,8 @@ class CrossTrafficAvoidanceTest {
             listOf(baseline, exactlyAtLimit, overLimit),
             mapOf(baseline.id to baseline.crossTraffic!!, exactlyAtLimit.id to exactlyAtLimit.crossTraffic!!, overLimit.id to overLimit.crossTraffic!!),
             CrossTrafficSettings(maximumExtraMinutes = 6),
+            roundaboutsByRoute = mapOf(overLimit.id to 20),
+            preferRoundabouts = true,
         )
         assertEquals("six", ranked.first().id)
         assertFalse(ranked.any { it.id == "over" })
@@ -194,6 +196,90 @@ class CrossTrafficAvoidanceTest {
             CrossTrafficSettings(maximumExtraMinutes = 6),
         )
         assertEquals("base", ranked.first().id)
+    }
+
+    @Test fun roundaboutAlternativeReplacesMappedRightTurnWithinTheDetourLimit() {
+        val rightTurn = route("right-turn", listOf(south, centre, east), 1_000.0)
+        val roundabout = route("roundabout", listOf(west, north, east), 1_120.0)
+        val analyses = mapOf(
+            rightTurn.id to analysis(1, expected = 70.0, additional = 62.5),
+            roundabout.id to analysis(0, expected = 0.0, additional = 0.0),
+        )
+
+        val ranked = CrossTrafficSelector.rank(
+            routes = listOf(rightTurn, roundabout),
+            analyses = analyses,
+            settings = CrossTrafficSettings(maximumExtraMinutes = 6),
+            standard = listOf(rightTurn),
+            roundaboutsByRoute = mapOf(roundabout.id to 1),
+            preferRoundabouts = true,
+        )
+
+        assertEquals("roundabout", ranked.first().id)
+        assertEquals(1_120.0, ranked.first().estimatedDurationSeconds, 0.0)
+        assertTrue(ranked.first().selectionReason.contains("avoid 1 mapped busy-road crossing"))
+        assertTrue(ranked.first().selectionReason.contains("unsignalised roundabout"))
+    }
+
+    @Test fun incompleteAlternativeDoesNotDisableVerifiedAvoidanceOrLookRiskFree() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0)
+        val safe = route("safe", listOf(west, north, east), 1_020.0)
+        val incomplete = route("unknown", listOf(west, south, east), 1_030.0)
+        val unknownPartialData = analysis(1, expected = 90.0, additional = 82.5).copy(dataAvailable = false)
+        val ranked = CrossTrafficSelector.rank(
+            routes = listOf(baseline, safe, incomplete),
+            analyses = mapOf(
+                baseline.id to analysis(1, expected = 60.0, additional = 52.5),
+                safe.id to analysis(0, expected = 0.0, additional = 0.0),
+                incomplete.id to unknownPartialData,
+            ),
+            settings = CrossTrafficSettings(),
+            standard = listOf(baseline),
+        )
+
+        assertEquals("safe", ranked.first().id)
+        val unknown = ranked.single { it.id == "unknown" }
+        assertFalse(unknown.crossTraffic!!.dataAvailable)
+        assertEquals(0, unknown.crossTraffic!!.junctionCount)
+        assertTrue(unknown.selectionReason.contains("not used for automatic selection"))
+    }
+
+    @Test fun unverifiedBaselineIsKeptInsteadOfTreatingItAsZeroRisk() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0)
+        val apparentlyClear = route("clear", listOf(west, north, east), 1_030.0)
+        val ranked = CrossTrafficSelector.rank(
+            routes = listOf(baseline, apparentlyClear),
+            analyses = mapOf(
+                baseline.id to analysis(1, expected = 60.0, additional = 52.5).copy(dataAvailable = false),
+                apparentlyClear.id to analysis(0, expected = 0.0, additional = 0.0),
+            ),
+            settings = CrossTrafficSettings(),
+            standard = listOf(baseline),
+        )
+
+        assertEquals("base", ranked.first().id)
+        assertTrue(ranked.first().selectionReason.contains("could not verify"))
+        assertEquals(null, ranked.first().crossTraffic)
+    }
+
+    @Test fun roundaboutPreferenceIsSmallAndCanBeDisabled() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0)
+        val roundabout = route("roundabout", listOf(west, north, east), 1_004.0)
+        val analyses = mapOf(
+            baseline.id to analysis(0, expected = 0.0, additional = 0.0),
+            roundabout.id to analysis(0, expected = 0.0, additional = 0.0),
+        )
+        val selectedWithPreference = CrossTrafficSelector.rank(
+            listOf(baseline, roundabout), analyses, CrossTrafficSettings(), listOf(baseline),
+            roundaboutsByRoute = mapOf(roundabout.id to 1), preferRoundabouts = true,
+        )
+        val selectedWithoutPreference = CrossTrafficSelector.rank(
+            listOf(baseline, roundabout), analyses, CrossTrafficSettings(), listOf(baseline),
+            roundaboutsByRoute = mapOf(roundabout.id to 1), preferRoundabouts = false,
+        )
+
+        assertEquals("roundabout", selectedWithPreference.first().id)
+        assertEquals("base", selectedWithoutPreference.first().id)
     }
 
     @Test fun disabledPreferenceMissingDataAndNewTollDoNotForceARoute() {
