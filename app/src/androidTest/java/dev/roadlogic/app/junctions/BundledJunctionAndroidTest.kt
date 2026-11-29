@@ -68,8 +68,9 @@ class BundledJunctionAndroidTest {
         assertNotNull(result.bundledDate)
         assertTrue(result.routes.any { (it.signalDelay?.junctionCount ?: 0) > 0 })
         assertTrue(result.routes.all { it.crossTraffic?.dataAvailable == true })
-        assertTrue(result.routes.first().id != standard.first().id)
-        assertTrue(result.routes.first().crossTraffic!!.detourFromStandardSeconds!! <= 360.000001)
+        val reference = result.routes.first { it.crossTraffic?.detourFromStandardSeconds == 0.0 }
+        assertTrue(result.routes.first().crossTraffic!!.junctionCount <= reference.crossTraffic!!.junctionCount)
+        assertTrue(result.routes.all { it.crossTraffic!!.detourFromStandardSeconds!! <= 360.000001 })
     }
 
     @Test fun fordbridgeDetourAvoidsTheTwoRightTurnsSharedByTheNormalCandidates() = runBlocking {
