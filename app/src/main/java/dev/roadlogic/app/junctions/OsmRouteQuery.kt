@@ -31,7 +31,7 @@ internal object OsmRouteQuery {
     }
 
     fun corridorBounds(routes: List<RoutePlan>): List<Bounds> = routes
-        .flatMap { route -> corridorBounds(route.points) }
+        .flatMap { route -> routePointBounds(route.points) }
         .distinct()
         .sortedWith(compareBy<Bounds> { it.south }.thenBy { it.west }.thenBy { it.north }.thenBy { it.east })
 
@@ -89,7 +89,7 @@ internal object OsmRouteQuery {
         else -> false
     }
 
-    private fun corridorBounds(points: List<Coordinates>): List<Bounds> {
+    private fun routePointBounds(points: List<Coordinates>): List<Bounds> {
         if (points.size < 2) return emptyList()
         val result = mutableListOf<Bounds>()
         var chunk = mutableListOf(points.first())
