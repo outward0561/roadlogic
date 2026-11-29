@@ -112,3 +112,10 @@ Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlo
 - Bundled licensed official and OSM charging/clean-air polygons for offline map outlines and selected-route entry warnings. Zone warnings do not estimate vehicle-specific charges or change the route.
 - Added source/licence documentation, a repeatable boundary-import tool, and parser, matching, freshness, and polygon tests.
 - CI run 45936546988 passed 105 JVM tests and 28 Android emulator tests (zero failures/errors; one optional skip per suite), assembled the APK, and uploaded it as artifact 15170986741. Physical-device rendering and driving validation remain pending.
+
+## 0.1.7 — Improve route junction data reliability
+
+- Replaced route-wide bounding-box downloads with narrower route-following OSM corridors and limited crossing-road topology to those corridors.
+- Send larger Overpass queries with POST to avoid URL-length failures; allow the route-specific response size separately from map signal tiles.
+- Retry transient failures from the UK regional service against the public Overpass endpoint, while respecting HTTP 429 and Retry-After.
+- Surface specific timeout, rate-limit, and service failure reasons in route details.

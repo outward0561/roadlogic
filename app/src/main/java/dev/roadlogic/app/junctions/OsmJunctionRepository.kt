@@ -3,6 +3,7 @@ package dev.roadlogic.app.junctions
 import android.content.Context
 import android.util.AtomicFile
 import com.google.gson.JsonParser
+import com.google.gson.JsonParseException
 import dev.roadlogic.app.routing.RoutePlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -12,10 +13,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -59,8 +60,12 @@ class OsmJunctionRepository(context: Context) {
             throw JunctionDataUnavailable("the route spans too large an area")
         }
         val endpoint = prefs.getString("endpoint", null) ?: bounds.defaultOverpassEndpoint()
-        val box = "${bounds.south},${bounds.west},${bounds.north},${bounds.east}"
-        val dataset = analysisMutex.withLock { loadDataset(endpoint, box, includeCrossTraffic) }
+        val corridorBoxes = OsmRouteQuery.corridorBounds(routes)
+        if (corridorBoxes.isEmpty() || corridorBoxes.size > MAX_CORRIDOR_BOXES) {
+            throw JunctionDataUnavailable("the route geometry could not be bounded for an OSM query")
+        }
+        val queryKey = corridorBoxes.joinToString(";") { it.overpassBox() }
+        val dataset = analysisMutex.withLock { loadDataset(endpoint, corridorBoxes, queryKey, includeCrossTraffic) }
         val resolvedVolumeProvider = if (!includeCrossTraffic || volumeProvider != null) volumeProvider else try {
             withTimeoutOrNull(DFT_LOOKUP_BUDGET_MS) { historicalTraffic.providerFor(dataset.trafficRoadways()) }
         } catch (cancelled: CancellationException) {
@@ -80,69 +85,87 @@ class OsmJunctionRepository(context: Context) {
         }
     }
 
-    private suspend fun loadDataset(endpoint: String, box: String, includeCrossTraffic: Boolean): OsmRouteJunctions {
-        val version = if (includeCrossTraffic) "v3-cross" else "v2"
-        val file = File(cache, "route-junctions-$version-${box.hashCode()}-${endpoint.hashCode()}.json")
+    private suspend fun loadDataset(
+        endpoint: String,
+        corridorBoxes: List<OsmRouteQuery.Bounds>,
+        queryKey: String,
+        includeCrossTraffic: Boolean,
+    ): OsmRouteJunctions {
+        val version = if (includeCrossTraffic) "v4-cross-corridor" else "v4-corridor"
+        val file = File(cache, "route-junctions-$version-${queryKey.hashCode()}-${endpoint.hashCode()}.json")
         val age = System.currentTimeMillis() - file.lastModified()
-        val cached = if (file.isFile && age < OsmSignalLoader.MAX_CACHE_MS && file.length() <= OsmSignalLoader.MAX_BYTES) {
+        val cached = if (file.isFile && age < OsmSignalLoader.MAX_CACHE_MS && file.length() <= MAX_ROUTE_BYTES) {
             runCatching { parse(AtomicFile(file).openRead().use { it.readBytes() }) }.getOrNull()
         } else null
         if (cached != null && age < OsmSignalLoader.FRESH_MS) return cached
         val now = System.currentTimeMillis()
         if (now < prefs.getLong("nextRouteJunctionQuery", 0)) {
-            return cached ?: throw JunctionDataUnavailable("the junction service is cooling down")
+            return cached ?: throw JunctionDataUnavailable("the OpenStreetMap junction service cooldown is active; retry shortly")
         }
         prefs.edit().putLong("nextRouteJunctionQuery", now + QUERY_INTERVAL_MS).apply()
 
-        // Fetch only junctions, ways connected to them, and those ways' constituent nodes.
-        val query = "[out:json][timeout:15];" +
-            "(node[highway=traffic_signals]($box);node[crossing=traffic_signals]($box);" +
-            "node[highway=mini_roundabout]($box);)->.junctions;" +
-            "way(bn.junctions)[highway]->.approaches;" +
-            "way[junction=roundabout]($box)->.circles;" +
-            if (includeCrossTraffic) {
-                "way[highway~\"^(trunk|primary|secondary|tertiary)$\"]($box)->.busy;" +
-                    "node(w.busy)->.busy_nodes;" +
-                    "way(bn.busy_nodes)[highway]->.crossing_roads;" +
-                    "(.junctions;.approaches;.circles;.busy;.crossing_roads;" +
-                    "node(w.approaches);node(w.circles);node(w.busy);node(w.crossing_roads););out body;"
-            } else {
-                "(.junctions;.approaches;.circles;node(w.approaches);node(w.circles););out body;"
-            }
-        try {
-            val url = endpoint.toHttpUrl().newBuilder().addQueryParameter("data", query).build()
-            require(url.isHttps)
-            val request = Request.Builder().url(url)
-                .header("User-Agent", "RoadLogic/0.1.3 (https://github.com/outward0561/roadlogic)")
-                .build()
-            val payload = http.download(request)
-            val dataset = parse(payload)
-            currentCoroutineContext().ensureActive()
-            // A disk failure need not discard otherwise valid data for the current calculation.
-            runCatching {
-                val atomic = AtomicFile(file)
-                val output = atomic.startWrite()
-                try {
-                    output.write(payload)
-                    atomic.finishWrite(output)
-                } catch (failure: Exception) {
-                    atomic.failWrite(output)
-                    throw failure
+        val query = OsmRouteQuery.buildQuery(corridorBoxes, includeCrossTraffic)
+        var failure: Exception? = null
+        val endpoints = OsmRouteQuery.queryEndpoints(endpoint, corridorBoxes)
+        for (queryEndpoint in endpoints) {
+            try {
+                val request = OsmRouteQuery.buildRequest(
+                    queryEndpoint,
+                    query,
+                    "RoadLogic/0.1.7 (https://github.com/outward0561/roadlogic)",
+                )
+                val payload = http.download(request, MAX_ROUTE_BYTES)
+                val dataset = parse(payload)
+                currentCoroutineContext().ensureActive()
+                // A disk failure need not discard otherwise valid data for the current calculation.
+                runCatching {
+                    val atomic = AtomicFile(file)
+                    val output = atomic.startWrite()
+                    try {
+                        output.write(payload)
+                        atomic.finishWrite(output)
+                    } catch (writeFailure: Exception) {
+                        atomic.failWrite(output)
+                        throw writeFailure
+                    }
+                    cache.listFiles { entry -> entry.name.startsWith("route-junctions-") && entry.extension == "json" }
+                        ?.sortedByDescending { it.lastModified() }?.drop(16)?.forEach { it.delete() }
                 }
-                cache.listFiles { entry -> entry.name.startsWith("route-junctions-") && entry.extension == "json" }
-                    ?.sortedByDescending { it.lastModified() }?.drop(16)?.forEach { it.delete() }
+                return dataset
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (requestFailure: Exception) {
+                if (requestFailure is OsmSignalHttpClient.HttpFailure && requestFailure.retryAfterMillis != null) {
+                    prefs.edit().putLong(
+                        "nextRouteJunctionQuery", System.currentTimeMillis() +
+                            maxOf(QUERY_INTERVAL_MS, requestFailure.retryAfterMillis),
+                    ).apply()
+                }
+                failure = requestFailure
+                val hasFallback = queryEndpoint != endpoints.last()
+                if (!hasFallback || !OsmRouteQuery.mayTryFallback(requestFailure)) break
             }
-            return dataset
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (failure is OsmSignalHttpClient.HttpFailure && failure.retryAfterMillis != null) {
-                prefs.edit().putLong(
-                    "nextRouteJunctionQuery", System.currentTimeMillis() + maxOf(QUERY_INTERVAL_MS, failure.retryAfterMillis),
-                ).apply()
-            }
-            return cached ?: throw JunctionDataUnavailable("OpenStreetMap junction data could not be loaded")
         }
+        if (cached != null) return cached
+        val finalFailure = failure ?: IOException("No OSM junction endpoint was available")
+        val reason = when (finalFailure) {
+            is InterruptedIOException -> "the OpenStreetMap junction query timed out"
+            is OsmSignalHttpClient.HttpFailure -> if (finalFailure.code == 429) {
+                "the OpenStreetMap junction service rate-limited this request"
+            } else "the OpenStreetMap junction service returned HTTP ${finalFailure.code}"
+            is java.net.UnknownHostException -> "the OpenStreetMap junction service could not be reached"
+            is JsonParseException, is IllegalArgumentException, is IllegalStateException -> "the OpenStreetMap junction response was incomplete"
+            else -> "the OpenStreetMap junction service is unavailable"
+        }
+        throw JunctionDataUnavailable(reason)
+    }
+
+    private companion object {
+        const val QUERY_INTERVAL_MS = 60_000L
+        const val DFT_LOOKUP_BUDGET_MS = 15_000L
+        const val MAX_ROUTE_BYTES = 16_000_000L
+        const val MAX_CORRIDOR_BOXES = 512
+        val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
     }
 
     private fun parse(bytes: ByteArray): OsmRouteJunctions {
@@ -151,11 +174,6 @@ class OsmJunctionRepository(context: Context) {
         return OsmRouteJunctions(root.getAsJsonArray("elements").map { it.asJsonObject })
     }
 
-    private companion object {
-        const val QUERY_INTERVAL_MS = 60_000L
-        const val DFT_LOOKUP_BUDGET_MS = 15_000L
-        val client = OkHttpClient.Builder().callTimeout(22, TimeUnit.SECONDS).build()
-    }
 }
 
 data class RouteJunctionAnalysis(

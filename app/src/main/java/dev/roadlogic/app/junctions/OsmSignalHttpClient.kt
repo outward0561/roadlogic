@@ -13,7 +13,7 @@ import dev.roadlogic.app.junctions.OsmSignalLoader.Companion.MAX_BACKOFF_MS
 
 /** Shared cancellable, size-bounded HTTPS transport for OSM data sources. */
 internal class OsmSignalHttpClient(private val client: OkHttpClient, private val now: () -> Long) {
-    suspend fun download(request: Request): ByteArray = suspendCancellableCoroutine { continuation ->
+    suspend fun download(request: Request, maximumBytes: Long = MAX_BYTES): ByteArray = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -25,7 +25,7 @@ internal class OsmSignalHttpClient(private val client: OkHttpClient, private val
                     val bytes = response.use {
                         if (!it.isSuccessful) throw HttpFailure(it.code, retryAfter(it.header("Retry-After")))
                         val body = it.body ?: throw IOException("OpenStreetMap returned an empty response")
-                        if (body.contentLength() > MAX_BYTES) throw IOException("OpenStreetMap map tile is too large")
+                        if (body.contentLength() > maximumBytes) throw IOException("OpenStreetMap response is too large")
                         body.byteStream().use { input ->
                             val output = ByteArrayOutputStream()
                             val buffer = ByteArray(8192)
@@ -33,7 +33,7 @@ internal class OsmSignalHttpClient(private val client: OkHttpClient, private val
                                 if (!continuation.isActive) throw IOException("Cancelled")
                                 val count = input.read(buffer)
                                 if (count < 0) break
-                                if (output.size() + count > MAX_BYTES) throw IOException("OpenStreetMap map tile is too large")
+                                if (output.size() + count > maximumBytes) throw IOException("OpenStreetMap response is too large")
                                 output.write(buffer, 0, count)
                             }
                             output.toByteArray()

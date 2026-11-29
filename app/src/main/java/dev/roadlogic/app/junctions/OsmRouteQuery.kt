@@ -1,0 +1,164 @@
+package dev.roadlogic.app.junctions
+
+import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.routing.RoutePlan
+import com.google.gson.JsonParseException
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import java.io.IOException
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+
+/** Small route-following Overpass regions avoid loading every major road in a large route bbox. */
+internal object OsmRouteQuery {
+    private const val CHUNK_LENGTH_METRES = 1_800.0
+    private const val CORRIDOR_PADDING_METRES = 140.0
+    private const val CACHE_GRID_DEGREES = 0.001
+    private const val METRES_PER_DEGREE = 111_195.0
+    private const val REGIONAL_OVERPASS_ENDPOINT = "https://ovp.dresel.systems/api/interpreter"
+    private const val SECONDARY_OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
+
+    internal data class Bounds(val south: Double, val west: Double, val north: Double, val east: Double) {
+        fun overpassBox(): String = listOf(south, west, north, east)
+            .joinToString(",") { String.format(Locale.US, "%.3f", it) }
+
+        fun contains(point: Coordinates): Boolean =
+            point.latitude in south..north && point.longitude in west..east
+    }
+
+    fun corridorBounds(routes: List<RoutePlan>): List<Bounds> = routes
+        .flatMap { route -> corridorBounds(route.points) }
+        .distinct()
+        .sortedWith(compareBy<Bounds> { it.south }.thenBy { it.west }.thenBy { it.north }.thenBy { it.east })
+
+    fun buildQuery(boxes: List<Bounds>, includeCrossTraffic: Boolean): String {
+        require(boxes.isNotEmpty()) { "At least one route corridor is required" }
+        val junctionNodes = boxes.joinToString("") { box ->
+            val area = box.overpassBox()
+            "node[highway=traffic_signals]($area);node[crossing=traffic_signals]($area);node[highway=mini_roundabout]($area);"
+        }
+        val circles = boxes.joinToString("") { box -> "way[junction=roundabout](${box.overpassBox()});" }
+        val query = StringBuilder("[out:json][timeout:18];($junctionNodes)->.junctions;")
+            .append("way(bn.junctions)[highway]->.approaches;")
+            .append("($circles)->.circles;")
+
+        if (includeCrossTraffic) {
+            val busyWays = boxes.joinToString("") { box ->
+                "way[highway~\"^(trunk|primary|secondary|tertiary)$\"](${box.overpassBox()});"
+            }
+            val busyNodesInCorridor = boxes.joinToString("") { box -> "node(w.busy)(${box.overpassBox()});" }
+            query.append("($busyWays)->.busy;")
+                // Keep topology work close to the path. Do not fetch all crossroads belonging to a
+                // long arterial just because one part of it is near this route.
+                .append("($busyNodesInCorridor)->.busy_nodes;")
+                .append("way(bn.busy_nodes)[highway]->.crossing_roads;")
+        }
+
+        query.append("(.junctions;.approaches;.circles;")
+        if (includeCrossTraffic) query.append(".busy;.busy_nodes;.crossing_roads;")
+        query.append("node(w.approaches);node(w.circles);")
+        if (includeCrossTraffic) query.append("node(w.busy);node(w.crossing_roads);")
+        query.append(");out body;")
+        return query.toString()
+    }
+
+    fun queryEndpoints(configuredEndpoint: String, boxes: List<Bounds>): List<String> =
+        if (configuredEndpoint == REGIONAL_OVERPASS_ENDPOINT && boxes.all {
+                it.south >= 49.0 && it.north <= 61.0 && it.west >= -11.0 && it.east <= 2.0
+            }) {
+            listOf(REGIONAL_OVERPASS_ENDPOINT, SECONDARY_OVERPASS_ENDPOINT)
+        } else listOf(configuredEndpoint)
+
+    fun buildRequest(endpoint: String, query: String, userAgent: String): Request {
+        val url = endpoint.toHttpUrl()
+        require(url.isHttps) { "Overpass endpoints must use HTTPS" }
+        return Request.Builder()
+            .url(url)
+            .post(FormBody.Builder().add("data", query).build())
+            .header("User-Agent", userAgent)
+            .build()
+    }
+
+    fun mayTryFallback(failure: Exception): Boolean = when (failure) {
+        is OsmSignalHttpClient.HttpFailure -> failure.code in 500..599
+        is IOException, is JsonParseException, is IllegalArgumentException, is IllegalStateException -> true
+        else -> false
+    }
+
+    private fun corridorBounds(points: List<Coordinates>): List<Bounds> {
+        if (points.size < 2) return emptyList()
+        val result = mutableListOf<Bounds>()
+        var chunk = mutableListOf(points.first())
+        var chunkLength = 0.0
+
+        fun flush() {
+            if (chunk.size >= 2) result += boundsFor(chunk)
+        }
+
+        for ((start, end) in points.zipWithNext()) {
+            var cursor = start
+            while (true) {
+                val remainingSegment = distanceMetres(cursor, end)
+                if (remainingSegment <= 1e-6) {
+                    if (chunk.lastOrNull() != end) chunk += end
+                    break
+                }
+                val capacity = CHUNK_LENGTH_METRES - chunkLength
+                if (remainingSegment <= capacity + 1e-6) {
+                    if (chunk.lastOrNull() != end) chunk += end
+                    chunkLength += remainingSegment
+                    if (chunkLength >= CHUNK_LENGTH_METRES - 1e-6) {
+                        flush()
+                        chunk = mutableListOf(end)
+                        chunkLength = 0.0
+                    }
+                    break
+                }
+                val fraction = (capacity / remainingSegment).coerceIn(0.0, 1.0)
+                val split = Coordinates(
+                    cursor.latitude + (end.latitude - cursor.latitude) * fraction,
+                    cursor.longitude + (end.longitude - cursor.longitude) * fraction,
+                )
+                chunk += split
+                flush()
+                chunk = mutableListOf(split)
+                chunkLength = 0.0
+                cursor = split
+            }
+        }
+        flush()
+        return result
+    }
+
+    private fun boundsFor(points: List<Coordinates>): Bounds {
+        require(points.all { it.latitude.isFinite() && it.longitude.isFinite() })
+        val south = points.minOf { it.latitude }
+        val north = points.maxOf { it.latitude }
+        val west = points.minOf { it.longitude }
+        val east = points.maxOf { it.longitude }
+        val middleLatitude = Math.toRadians((south + north) / 2.0)
+        val latitudePadding = CORRIDOR_PADDING_METRES / METRES_PER_DEGREE
+        val longitudePadding = CORRIDOR_PADDING_METRES /
+            (METRES_PER_DEGREE * cos(middleLatitude).coerceAtLeast(0.01))
+        fun floorGrid(value: Double) = floor(value / CACHE_GRID_DEGREES) * CACHE_GRID_DEGREES
+        fun ceilGrid(value: Double) = ceil(value / CACHE_GRID_DEGREES) * CACHE_GRID_DEGREES
+        return Bounds(
+            south = floorGrid((south - latitudePadding).coerceAtLeast(-90.0)).coerceAtLeast(-90.0),
+            west = floorGrid((west - longitudePadding).coerceAtLeast(-180.0)).coerceAtLeast(-180.0),
+            north = ceilGrid((north + latitudePadding).coerceAtMost(90.0)).coerceAtMost(90.0),
+            east = ceilGrid((east + longitudePadding).coerceAtMost(180.0)).coerceAtMost(180.0),
+        )
+    }
+
+    private fun distanceMetres(first: Coordinates, second: Coordinates): Double {
+        val latitude = Math.toRadians((first.latitude + second.latitude) / 2.0)
+        return METRES_PER_DEGREE * hypot(
+            (second.longitude - first.longitude) * cos(latitude),
+            second.latitude - first.latitude,
+        )
+    }
+}
