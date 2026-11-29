@@ -4,7 +4,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | [CI run 46225197332](https://github.com/outward0561/roadlogic/actions/runs/46225197332): 112 JVM tests and 28 Android emulator tests, zero failures/errors, one optional skip in each suite; `assembleDebug` produced and uploaded the [0.1.8 APK](https://github.com/outward0561/roadlogic/actions/runs/46225197332/artifacts/15295477738). |
+| Android project and debug APK | Tested | [CI run 46225197332](https://github.com/outward0561/roadlogic/actions/runs/46225197332): 112 JVM tests and 28 Android emulator tests, zero failures/errors, one optional skip in each suite; `assembleDebug` produced and uploaded the [0.1.8 APK](https://github.com/outward0561/roadlogic/actions/runs/46225197332/artifacts/15296715793). |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
