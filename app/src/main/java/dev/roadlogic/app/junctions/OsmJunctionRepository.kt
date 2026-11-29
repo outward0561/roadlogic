@@ -117,15 +117,18 @@ class OsmJunctionRepository(context: Context) {
                 val request = OsmRouteQuery.buildRequest(
                     queryEndpoint,
                     query,
-                    "RoadLogic/0.1.7 (https://github.com/outward0561/roadlogic)",
+                    "RoadLogic/0.1.9 (https://github.com/outward0561/roadlogic)",
                 )
-                val payload = http.download(request, MAX_ROUTE_BYTES)
-                val dataset = parse(payload)
-                currentCoroutineContext().ensureActive()
+                // Space requests by start time. A slow or timed-out query has already occupied
+                // the service for longer than this interval and must not block the signal-only
+                // fallback that follows cross-traffic failure.
                 prefs.edit().putLong(
                     ROUTE_QUERY_NEXT_ALLOWED_KEY,
                     OsmRouteQuery.nextQueryAllowedAt(System.currentTimeMillis()),
                 ).apply()
+                val payload = http.download(request, MAX_ROUTE_BYTES)
+                val dataset = parse(payload)
+                currentCoroutineContext().ensureActive()
                 // A disk failure need not discard otherwise valid data for the current calculation.
                 runCatching {
                     val atomic = AtomicFile(file)
@@ -144,13 +147,14 @@ class OsmJunctionRepository(context: Context) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (requestFailure: Exception) {
-                // Timeouts and server errors must not lock route analysis for a full minute.
-                // Honor a server Retry-After only for actual rate limiting; ordinary failures
-                // receive a short retry spacing to avoid hammering a struggling endpoint.
-                prefs.edit().putLong(
-                    ROUTE_QUERY_NEXT_ALLOWED_KEY,
-                    OsmRouteQuery.nextQueryAllowedAt(System.currentTimeMillis(), requestFailure),
-                ).apply()
+                // Honor a server Retry-After only for actual rate limiting. For other failures,
+                // keep the start-time spacing recorded above; a long timeout has already elapsed.
+                if (requestFailure is OsmSignalHttpClient.HttpFailure && requestFailure.code == 429) {
+                    prefs.edit().putLong(
+                        ROUTE_QUERY_NEXT_ALLOWED_KEY,
+                        OsmRouteQuery.nextQueryAllowedAt(System.currentTimeMillis(), requestFailure),
+                    ).apply()
+                }
                 failure = requestFailure
                 val hasFallback = queryEndpoint != endpoints.last()
                 if (!hasFallback || !OsmRouteQuery.mayTryFallback(requestFailure)) break
@@ -175,7 +179,7 @@ class OsmJunctionRepository(context: Context) {
         const val DFT_LOOKUP_BUDGET_MS = 15_000L
         const val MAX_ROUTE_BYTES = 16_000_000L
         const val MAX_CORRIDOR_BOXES = 512
-        val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+        val client = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
     }
 
     private fun parse(bytes: ByteArray): OsmRouteJunctions {

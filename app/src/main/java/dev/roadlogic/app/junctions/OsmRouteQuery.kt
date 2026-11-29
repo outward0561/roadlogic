@@ -23,6 +23,10 @@ internal object OsmRouteQuery {
     private const val SECONDARY_OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
     private const val MIN_QUERY_INTERVAL_MS = 5_000L
     private const val UNSPECIFIED_RATE_LIMIT_MS = 60_000L
+    private const val VEHICLE_HIGHWAYS = "motorway|trunk|primary|secondary|tertiary|unclassified|" +
+        "motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|service|living_street|road|track"
+    private const val NON_VEHICLE_HIGHWAYS = "footway|pedestrian|cycleway|steps|path|bridleway"
+    private const val CORRIDOR_MERGE_AREA_RATIO = 1.25
 
     internal data class Bounds(val south: Double, val west: Double, val north: Double, val east: Double) {
         fun overpassBox(): String = listOf(south, west, north, east)
@@ -33,7 +37,7 @@ internal object OsmRouteQuery {
     }
 
     fun corridorBounds(routes: List<RoutePlan>): List<Bounds> = routes
-        .flatMap { route -> routePointBounds(route.points) }
+        .flatMap { route -> compactAdjacentBounds(routePointBounds(route.points)) }
         .distinct()
         .sortedWith(compareBy<Bounds> { it.south }.thenBy { it.west }.thenBy { it.north }.thenBy { it.east })
 
@@ -44,8 +48,11 @@ internal object OsmRouteQuery {
             "node[highway=traffic_signals]($area);node[crossing=traffic_signals]($area);node[highway=mini_roundabout]($area);"
         }
         val circles = boxes.joinToString("") { box -> "way[junction=roundabout](${box.overpassBox()});" }
-        val query = StringBuilder("[out:json][timeout:18];($junctionNodes)->.junctions;")
-            .append("way(bn.junctions)[highway]->.approaches;")
+        val query = StringBuilder("[out:json][timeout:25];($junctionNodes)->.junctions;")
+            .append("way(bn.junctions)[highway~\"^($VEHICLE_HIGHWAYS)$\"]->.approaches;")
+            // Keep pedestrian/cyclist classification for mapped signal crossings without pulling
+            // non-vehicle ways connected to every busy-road vertex in the route corridor.
+            .append("way(bn.junctions)[highway~\"^($NON_VEHICLE_HIGHWAYS)$\"]->.non_vehicle_approaches;")
             .append("($circles)->.circles;")
 
         if (includeCrossTraffic) {
@@ -57,16 +64,55 @@ internal object OsmRouteQuery {
                 // Keep topology work close to the path. Do not fetch all crossroads belonging to a
                 // long arterial just because one part of it is near this route.
                 .append("($busyNodesInCorridor)->.busy_nodes;")
-                .append("way(bn.busy_nodes)[highway]->.crossing_roads;")
+                .append("way(bn.busy_nodes)[highway~\"^($VEHICLE_HIGHWAYS)$\"]->.crossing_roads;")
         }
 
-        query.append("(.junctions;.approaches;.circles;")
-        if (includeCrossTraffic) query.append(".busy;.busy_nodes;.crossing_roads;")
-        query.append("node(w.approaches);node(w.circles);")
-        if (includeCrossTraffic) query.append("node(w.busy);node(w.crossing_roads);")
+        query.append("(.junctions;.approaches;.non_vehicle_approaches;.circles;")
+        if (includeCrossTraffic) query.append(".busy;.busy_nodes;.crossing_roads;node(w.busy);")
+        // Way bodies still contain their complete node-ID lists, but coordinate records are
+        // limited to the route corridor except for busy roads: complete busy-road geometry keeps
+        // historical count matching sound, while local crossing-road geometry is enough for arm
+        // direction and avoids transferring remote geometry from every connected residential road.
+        for (box in boxes) {
+            val area = box.overpassBox()
+            query.append("node(w.approaches)($area);node(w.non_vehicle_approaches)($area);node(w.circles)($area);")
+            if (includeCrossTraffic) query.append("node(w.crossing_roads)($area);")
+        }
         query.append(");out body;")
         return query.toString()
     }
+
+    /** Merge consecutive, nearly collinear route chunks while limiting added area. */
+    internal fun compactAdjacentBounds(bounds: List<Bounds>): List<Bounds> {
+        if (bounds.size < 2) return bounds
+        val result = mutableListOf<Bounds>()
+        for (next in bounds) {
+            val previous = result.lastOrNull()
+            if (previous == null) {
+                result += next
+                continue
+            }
+            val union = Bounds(
+                south = minOf(previous.south, next.south),
+                west = minOf(previous.west, next.west),
+                north = maxOf(previous.north, next.north),
+                east = maxOf(previous.east, next.east),
+            )
+            val individualArea = approximateArea(previous) + approximateArea(next)
+            val connected = previous.south <= next.north && next.south <= previous.north &&
+                previous.west <= next.east && next.west <= previous.east
+            if (connected && approximateArea(union) <= individualArea * CORRIDOR_MERGE_AREA_RATIO) {
+                result[result.lastIndex] = union
+            } else {
+                result += next
+            }
+        }
+        return result
+    }
+
+    private fun approximateArea(bounds: Bounds): Double =
+        (bounds.north - bounds.south) * (bounds.east - bounds.west) *
+            kotlin.math.cos(Math.toRadians((bounds.north + bounds.south) / 2.0)).coerceAtLeast(0.01)
 
     fun queryEndpoints(configuredEndpoint: String, boxes: List<Bounds>): List<String> =
         if (configuredEndpoint == REGIONAL_OVERPASS_ENDPOINT && boxes.all {

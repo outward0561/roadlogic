@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 — Reduce route junction query timeouts
+
+- Merge adjacent route-corridor boxes when their combined area stays close to the original, and limit connected map features to vehicle roads.
+- Keep full busy-road geometry needed for DfT matching while limiting side-road coordinates to the route corridor.
+- Raise the Overpass query budget to 25 seconds and Android request deadline to 30 seconds.
+- Apply the five-second request spacing from query start, so a slow failure does not block the lighter signal-only fallback.
+- Add regression tests for corridor compaction and timeout fallback spacing. CI validation is pending.
+
 ## 0.1.8 — Fix route junction query cooldown
 
 - Replaced the persisted one-minute app-wide route-query lockout with a five-second local spacing for ordinary requests.

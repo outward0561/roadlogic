@@ -36,8 +36,9 @@ class OsmRouteQueryTest {
 
         assertTrue(boxes.all { query.contains("${it.overpassBox()}") })
         assertTrue(query.contains("node(w.busy)("))
-        assertTrue(query.contains("way(bn.busy_nodes)[highway]"))
-        assertTrue(query.contains("[out:json][timeout:18]"))
+        assertTrue(query.contains("way(bn.busy_nodes)[highway~"))
+        assertTrue(query.contains("node(w.crossing_roads)("))
+        assertTrue(query.contains("[out:json][timeout:25]"))
     }
 
     @Test fun signalOnlyQueryDoesNotLoadBusyRoadTopology() {
@@ -50,7 +51,10 @@ class OsmRouteQueryTest {
         assertTrue(query.contains("node[highway=traffic_signals]"))
         assertTrue(query.contains("way[junction=roundabout]"))
         assertFalse(query.contains(".busy"))
-        assertFalse(query.contains("trunk|primary|secondary|tertiary"))
+        assertFalse(query.contains("way(bn.busy_nodes)"))
+        assertTrue(query.contains("way(bn.junctions)[highway~"))
+        assertTrue(query.contains("way(bn.junctions)[highway~\"^(footway|pedestrian|cycleway|steps|path|bridleway)$\"]"))
+        assertTrue(query.contains("node(w.approaches)("))
     }
 
     @Test fun longRouteQueryUsesPostAndRegionalServiceHasOneControlledFallback() {
@@ -111,6 +115,26 @@ class OsmRouteQueryTest {
     @Test fun cooldownMessageCanReportRemainingSecondsWithoutRoundingDown() {
         assertEquals(3L, OsmRouteQuery.queryCooldownSeconds(12_001L, 10_000L))
         assertEquals(0L, OsmRouteQuery.queryCooldownSeconds(9_999L, 10_000L))
+    }
+
+    @Test fun slowQueryHasAlreadySatisfiedRequestSpacingWhenItReturns() {
+        val started = 1_000_000L
+        val nextAllowed = OsmRouteQuery.nextQueryAllowedAt(started)
+        assertEquals(0L, OsmRouteQuery.queryCooldownSeconds(nextAllowed, started + 30_000L))
+    }
+
+    @Test fun adjacentStraightCorridorsMergeButSharpBendsStaySeparate() {
+        val straight = listOf(
+            OsmRouteQuery.Bounds(52.400, -1.960, 52.404, -1.940),
+            OsmRouteQuery.Bounds(52.400, -1.942, 52.404, -1.922),
+        )
+        val bend = listOf(
+            OsmRouteQuery.Bounds(52.400, -1.960, 52.404, -1.940),
+            OsmRouteQuery.Bounds(52.402, -1.942, 52.422, -1.938),
+        )
+
+        assertEquals(1, OsmRouteQuery.compactAdjacentBounds(straight).size)
+        assertEquals(2, OsmRouteQuery.compactAdjacentBounds(bend).size)
     }
 
     private fun route(id: String, points: List<Coordinates>) = RoutePlan(
