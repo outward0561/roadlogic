@@ -99,10 +99,15 @@ class OsmJunctionRepository(context: Context) {
         } else null
         if (cached != null && age < OsmSignalLoader.FRESH_MS) return cached
         val now = System.currentTimeMillis()
-        if (now < prefs.getLong("nextRouteJunctionQuery", 0)) {
-            return cached ?: throw JunctionDataUnavailable("the OpenStreetMap junction service cooldown is active; retry shortly")
+        // Use a new key so upgrades do not inherit the old blanket 60-second local cooldown.
+        // Fresh route data is already returned above, so this only spaces distinct queries.
+        val nextAllowedAt = prefs.getLong(ROUTE_QUERY_NEXT_ALLOWED_KEY, 0)
+        if (now < nextAllowedAt) {
+            val retrySeconds = OsmRouteQuery.queryCooldownSeconds(nextAllowedAt, now)
+            return cached ?: throw JunctionDataUnavailable(
+                "junction data is temporarily throttled; retry in about $retrySeconds seconds",
+            )
         }
-        prefs.edit().putLong("nextRouteJunctionQuery", now + QUERY_INTERVAL_MS).apply()
 
         val query = OsmRouteQuery.buildQuery(corridorBoxes, includeCrossTraffic)
         var failure: Exception? = null
@@ -117,6 +122,10 @@ class OsmJunctionRepository(context: Context) {
                 val payload = http.download(request, MAX_ROUTE_BYTES)
                 val dataset = parse(payload)
                 currentCoroutineContext().ensureActive()
+                prefs.edit().putLong(
+                    ROUTE_QUERY_NEXT_ALLOWED_KEY,
+                    OsmRouteQuery.nextQueryAllowedAt(System.currentTimeMillis()),
+                ).apply()
                 // A disk failure need not discard otherwise valid data for the current calculation.
                 runCatching {
                     val atomic = AtomicFile(file)
@@ -135,12 +144,13 @@ class OsmJunctionRepository(context: Context) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (requestFailure: Exception) {
-                if (requestFailure is OsmSignalHttpClient.HttpFailure && requestFailure.retryAfterMillis != null) {
-                    prefs.edit().putLong(
-                        "nextRouteJunctionQuery", System.currentTimeMillis() +
-                            maxOf(QUERY_INTERVAL_MS, requestFailure.retryAfterMillis),
-                    ).apply()
-                }
+                // Timeouts and server errors must not lock route analysis for a full minute.
+                // Honor a server Retry-After only for actual rate limiting; ordinary failures
+                // receive a short retry spacing to avoid hammering a struggling endpoint.
+                prefs.edit().putLong(
+                    ROUTE_QUERY_NEXT_ALLOWED_KEY,
+                    OsmRouteQuery.nextQueryAllowedAt(System.currentTimeMillis(), requestFailure),
+                ).apply()
                 failure = requestFailure
                 val hasFallback = queryEndpoint != endpoints.last()
                 if (!hasFallback || !OsmRouteQuery.mayTryFallback(requestFailure)) break
@@ -161,7 +171,7 @@ class OsmJunctionRepository(context: Context) {
     }
 
     private companion object {
-        const val QUERY_INTERVAL_MS = 60_000L
+        const val ROUTE_QUERY_NEXT_ALLOWED_KEY = "nextRouteJunctionQueryV2"
         const val DFT_LOOKUP_BUDGET_MS = 15_000L
         const val MAX_ROUTE_BYTES = 16_000_000L
         const val MAX_CORRIDOR_BOXES = 512

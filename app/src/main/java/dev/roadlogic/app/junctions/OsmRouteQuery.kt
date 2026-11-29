@@ -21,6 +21,8 @@ internal object OsmRouteQuery {
     private const val METRES_PER_DEGREE = 111_195.0
     private const val REGIONAL_OVERPASS_ENDPOINT = "https://ovp.dresel.systems/api/interpreter"
     private const val SECONDARY_OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
+    private const val MIN_QUERY_INTERVAL_MS = 5_000L
+    private const val UNSPECIFIED_RATE_LIMIT_MS = 60_000L
 
     internal data class Bounds(val south: Double, val west: Double, val north: Double, val east: Double) {
         fun overpassBox(): String = listOf(south, west, north, east)
@@ -88,6 +90,24 @@ internal object OsmRouteQuery {
         is IOException, is JsonParseException, is IllegalArgumentException, is IllegalStateException -> true
         else -> false
     }
+
+    /**
+     * RoadLogic's old one-minute preflight cooldown was applied even to timeouts and also
+     * survived app updates. Keep only a short local spacing for ordinary attempts; a longer
+     * delay is used only when Overpass actually returns HTTP 429.
+     */
+    fun nextQueryAllowedAt(nowMillis: Long, failure: Exception? = null): Long {
+        val delayMillis = when (failure) {
+            is OsmSignalHttpClient.HttpFailure -> if (failure.code == 429) {
+                maxOf(MIN_QUERY_INTERVAL_MS, failure.retryAfterMillis ?: UNSPECIFIED_RATE_LIMIT_MS)
+            } else MIN_QUERY_INTERVAL_MS
+            else -> MIN_QUERY_INTERVAL_MS
+        }
+        return nowMillis + delayMillis
+    }
+
+    fun queryCooldownSeconds(nextAllowedAtMillis: Long, nowMillis: Long): Long =
+        ((nextAllowedAtMillis - nowMillis).coerceAtLeast(0L) + 999L) / 1_000L
 
     private fun routePointBounds(points: List<Coordinates>): List<Bounds> {
         if (points.size < 2) return emptyList()

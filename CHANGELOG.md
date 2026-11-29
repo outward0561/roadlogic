@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8 — Fix route junction query cooldown
+
+- Replaced the persisted one-minute app-wide route-query lockout with a five-second local spacing for ordinary requests.
+- Honor a longer cooldown only after HTTP 429, using `Retry-After` when supplied and a one-minute fallback otherwise.
+- Changed the preference key so existing installs do not carry forward a stale cooldown from earlier versions.
+- Added deterministic tests for transient failures, actual rate limits, and remaining retry-time formatting.
+- CI validation and APK artifact are pending.
+
 ## Unreleased — historic cross-traffic counts and offline zones
 
 - Added the official keyless DfT count-point index and bounded Raw Counts API lookup, matched locally to OSM road reference, nearby geometry and direction. Historic hourly counts select the matching local hour and weekday where possible; old, incomplete or unmatched data falls back to the existing road-class/time model.

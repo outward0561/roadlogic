@@ -83,6 +83,36 @@ class OsmRouteQueryTest {
         assertFalse(OsmRouteQuery.mayTryFallback(OsmSignalHttpClient.HttpFailure(400, null)))
     }
 
+    @Test fun ordinaryFailuresUseOnlyShortRetrySpacing() {
+        val now = 1_000_000L
+
+        assertEquals(now + 5_000L, OsmRouteQuery.nextQueryAllowedAt(now))
+        assertEquals(now + 5_000L, OsmRouteQuery.nextQueryAllowedAt(now, IOException("timeout")))
+        assertEquals(now + 5_000L, OsmRouteQuery.nextQueryAllowedAt(now, OsmSignalHttpClient.HttpFailure(503, null)))
+    }
+
+    @Test fun rateLimitUsesRetryAfterAndUnspecifiedLimitHasConservativeBackoff() {
+        val now = 1_000_000L
+
+        assertEquals(
+            now + 120_000L,
+            OsmRouteQuery.nextQueryAllowedAt(now, OsmSignalHttpClient.HttpFailure(429, 120_000L)),
+        )
+        assertEquals(
+            now + 60_000L,
+            OsmRouteQuery.nextQueryAllowedAt(now, OsmSignalHttpClient.HttpFailure(429, null)),
+        )
+        assertEquals(
+            now + 5_000L,
+            OsmRouteQuery.nextQueryAllowedAt(now, OsmSignalHttpClient.HttpFailure(429, 1_000L)),
+        )
+    }
+
+    @Test fun cooldownMessageCanReportRemainingSecondsWithoutRoundingDown() {
+        assertEquals(3L, OsmRouteQuery.queryCooldownSeconds(12_001L, 10_000L))
+        assertEquals(0L, OsmRouteQuery.queryCooldownSeconds(9_999L, 10_000L))
+    }
+
     private fun route(id: String, points: List<Coordinates>) = RoutePlan(
         id = id,
         points = points,
