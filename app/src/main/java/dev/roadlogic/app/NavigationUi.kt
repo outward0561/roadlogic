@@ -146,7 +146,11 @@ fun RoutePanel(
         }
         estimate.snapshotDate?.let { Text("Road data: OpenStreetMap · $it", style = MaterialTheme.typography.labelSmall) }
     }
-    if (junctionPreview.checking) Text("Checking junctions…", style = MaterialTheme.typography.bodySmall)
+    if (junctionPreview.checking) {
+        val message = if (junctionPreview.checkingCrossings) "Looking for a route with fewer difficult crossings…"
+            else "Checking junctions…"
+        Text(message, style = MaterialTheme.typography.bodySmall)
+    }
     junctionPreview.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (route.selectionReason.isNotBlank()) {
         Text(route.selectionReason, style = MaterialTheme.typography.bodySmall)
@@ -219,13 +223,14 @@ fun RoutePanel(
     }
 
     if (navigationMode == NavigationMode.NONE && progress?.completed != true) {
+        val canStart = !routing && !junctionPreview.checkingCrossings
         if (currentLocation != null && manualOrigin == null) {
-            Button(onClick = startGpsNavigation, enabled = !routing) { Text("Start GPS guidance") }
+            Button(onClick = startGpsNavigation, enabled = canStart) { Text("Start GPS guidance") }
         }
         if (BuildConfig.DEBUG) {
             Text("Developer route replay · ${(simulationSpeed * 2.23694f).roundToInt()} mph")
             Slider(value = simulationSpeed, onValueChange = { simulationSpeed = it }, valueRange = 3f..30f)
-            OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }, enabled = !routing) { Text("Simulate journey ×20") }
+            OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }, enabled = canStart) { Text("Simulate journey ×20") }
         }
     } else {
         if (progress?.completed == true) Text("Arrived at destination", style = MaterialTheme.typography.titleMedium)

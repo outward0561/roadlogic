@@ -20,7 +20,6 @@ import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneGuidancePreferences
 import dev.roadlogic.app.routing.RouteBundle
 import dev.roadlogic.app.routing.RouteScorer
-import dev.roadlogic.app.routing.RoutingEngine
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRoutingEngine
 import dev.roadlogic.app.search.DestinationSearchState
@@ -31,11 +30,11 @@ import dev.roadlogic.app.traffic.RouteTrafficMatcher
 import dev.roadlogic.app.traffic.RouteTrafficState
 import dev.roadlogic.app.traffic.TflTrafficProvider
 import dev.roadlogic.app.traffic.TrafficIncidentProvider
+import dev.roadlogic.app.traffic.TrafficIncident
 import dev.roadlogic.app.zones.RoadZoneData
+import dev.roadlogic.app.zones.RoadZoneMatcher
 import dev.roadlogic.app.zones.RoadZoneRepository
 import dev.roadlogic.app.speed.BundledRoadAttributesRepository
-import dev.roadlogic.app.speed.RoadSpeedEtaCalculator
-import dev.roadlogic.app.speed.RoadSpeedMatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -53,6 +52,7 @@ data class JunctionPreviewStatus(
     val checking: Boolean = false,
     val notice: String? = null,
     val snapshotDate: String? = null,
+    val checkingCrossings: Boolean = false,
 )
 
 class AppViewModel(context: Context) : ViewModel() {
@@ -362,7 +362,7 @@ class AppViewModel(context: Context) : ViewModel() {
             mutableRouteError.value = null
             mutableRouteTrafficState.value = null
             try {
-                val engine: RoutingEngine = ValhallaRoutingEngine(
+                val engine = ValhallaRoutingEngine(
                     settings.value.routingServerUrl,
                     trafficLightAware = junctionOptions.enabled || crossTrafficOptions.enabled,
                     useStockValhallaSpeeds = junctionOptions.useStockValhallaSpeeds,
@@ -370,12 +370,14 @@ class AppViewModel(context: Context) : ViewModel() {
                 val candidates = engine.calculate(origin, destination, preferences = preferences)
                 var routesForScoring = candidates.routes
                 var trafficState: RouteTrafficState? = null
+                var incidents = emptyList<TrafficIncident>()
                 if (trafficEnabled) {
                     val roadIds = RoadIdentifierExtractor.fromNames(candidates.routes.flatMap { route ->
                         route.maneuvers.flatMap { it.streetNames }
                     })
                     try {
                         val feed = trafficProvider.fetch(roadIds)
+                        incidents = feed.incidents
                         val matches = withContext(Dispatchers.Default) {
                             candidates.routes.associate { route ->
                                 route.id to RouteTrafficMatcher.match(route, feed.incidents)
@@ -405,25 +407,7 @@ class AppViewModel(context: Context) : ViewModel() {
                         )
                     }
                 }
-                val roadData = roadAttributesRepository.load(routesForScoring)
-                if (roadData != null) {
-                    routesForScoring = withContext(Dispatchers.Default) {
-                        val speedMatcher = RoadSpeedMatcher.matcher(roadData)
-                        routesForScoring.map { route ->
-                            if (!roadData.covers(route)) route
-                            else {
-                                val matches = speedMatcher.match(route)
-                                val estimate = RoadSpeedEtaCalculator.estimate(
-                                    route = route,
-                                    matchedEdges = matches.edges,
-                                    calmingFeatures = matches.calmingFeatures,
-                                    snapshotDate = roadData.snapshotDate,
-                                )
-                                route.copy(roadSpeedEstimate = estimate)
-                            }
-                        }
-                    }
-                }
+                routesForScoring = roadAttributesRepository.estimateRoutes(routesForScoring)
                 val standard = RouteScorer.rank(routesForScoring, preferences)
                 if (requestId != routeRequestId) return@launch
                 previewJunctionSettings = junctionOptions
@@ -433,13 +417,35 @@ class AppViewModel(context: Context) : ViewModel() {
                     mutableRoutes.value = candidates.copy(routes = standard)
                     mutableRouteIndex.value = 0
                     mutableRouteTrafficState.value = trafficState
-                    mutableJunctionPreview.value = JunctionPreviewStatus(checking = checkJunctions)
+                    mutableJunctionPreview.value = JunctionPreviewStatus(
+                        checking = checkJunctions,
+                        checkingCrossings = crossTrafficOptions.enabled,
+                    )
                     mutableRouting.value = false
                 }
                 val recommendation = try {
                     junctionPlanner.recommend(
                         routesForScoring, standard, junctionOptions, crossTrafficOptions, preferences,
                         allowOnline = planningPreview,
+                        findDetour = findDetour@{ current, through ->
+                            val candidate = engine.calculateThrough(origin, destination, through, current.profile, preferences)
+                            if ((!current.hasToll && candidate.hasToll) || (!current.hasFerry && candidate.hasFerry)) return@findDetour null
+                            val closureMatches = withContext(Dispatchers.Default) {
+                                RouteTrafficMatcher.match(candidate, incidents)
+                            }
+                            if (RouteTrafficMatcher.hasConfirmedClosure(closureMatches)) return@findDetour null
+                            val zones = roadZoneData.value
+                            if (zones != null && withContext(Dispatchers.Default) {
+                                    val currentZones = RoadZoneMatcher.warningsForRoute(current, zones).mapTo(hashSetOf()) { it.zoneId }
+                                    RoadZoneMatcher.warningsForRoute(candidate, zones).any { it.zoneId !in currentZones }
+                                }) return@findDetour null
+                            val estimated = roadAttributesRepository.estimateRoutes(listOf(candidate)).single()
+                            if (current.roadSpeedEstimate != null && estimated.roadSpeedEstimate == null) return@findDetour null
+                            trafficState = trafficState?.let {
+                                it.copy(matchesByRouteId = it.matchesByRouteId + (estimated.id to closureMatches))
+                            }
+                            estimated
+                        },
                     ) { approach, arrival ->
                         signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
                     }
@@ -503,6 +509,7 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun startGpsNavigation(): Boolean {
+        if (mutableRouting.value || mutableJunctionPreview.value.checkingCrossings) return false
         if (mutableManualOrigin.value != null) {
             mutableRouteError.value = "Clear the manual starting point to use GPS navigation."
             return false
@@ -531,6 +538,7 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun startSimulation(speedMetresPerSecond: Float) {
+        if (mutableRouting.value || mutableJunctionPreview.value.checkingCrossings) return
         val route = selectedRoute() ?: return
         finishPreviewForGuidance()
         stopNavigation()

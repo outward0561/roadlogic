@@ -96,6 +96,22 @@ internal class BundledRoadAttributesRepository(
     private var cachedTileNames: Set<String>? = null
     private var cachedDataset: BundledRoadAttributes? = null
 
+    suspend fun estimateRoutes(routes: List<RoutePlan>): List<RoutePlan> {
+        val roadData = load(routes) ?: return routes
+        return withContext(Dispatchers.Default) {
+            val matcher = RoadSpeedMatcher.matcher(roadData)
+            routes.map { route ->
+                ensureActive()
+                if (!roadData.covers(route)) route else {
+                    val matches = matcher.match(route)
+                    route.copy(roadSpeedEstimate = RoadSpeedEtaCalculator.estimate(
+                        route, matches.edges, matches.calmingFeatures, roadData.snapshotDate,
+                    ))
+                }
+            }
+        }
+    }
+
     suspend fun load(routes: List<RoutePlan>): BundledRoadAttributes? = withContext(Dispatchers.IO) {
         loadMutex.lock()
         try {

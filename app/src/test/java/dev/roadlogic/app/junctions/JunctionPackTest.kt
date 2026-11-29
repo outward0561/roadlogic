@@ -48,6 +48,9 @@ class JunctionPackTest {
         val result = reconcileRoutePreview(displayed, listOf(improved), second.id)
         assertEquals(second, result[1])
         assertNull(result[1].crossTraffic)
+        val detour = route("detour", 52.7)
+        assertEquals(listOf(improved, second, detour),
+            reconcileRoutePreview(displayed, listOf(detour, improved), second.id))
     }
 
     @Test fun incompleteBaselineKeepsTheExistingRecommendationWithAReason() {

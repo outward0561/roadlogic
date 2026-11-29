@@ -3,8 +3,11 @@ package dev.roadlogic.app.junctions
 import com.google.gson.JsonObject
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.routing.RouteThroughPoint
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** Matches signals to the route via a mapped vehicle approach, in travel order. */
 internal class OsmRouteJunctions(
@@ -168,17 +171,21 @@ internal class OsmRouteJunctions(
         val north = route.points.maxOf { it.latitude } + ROUTE_CORRIDOR_DEGREES
         val west = route.points.minOf { it.longitude } - ROUTE_CORRIDOR_DEGREES
         val east = route.points.maxOf { it.longitude } + ROUTE_CORRIDOR_DEGREES
-        val candidates = mutableListOf<Pair<Double, CrossTrafficPassage>>()
+        val passages = mutableListOf<CrossTrafficPassage>()
         var uncertain = 0
         var matchedRoadJunctions = 0
 
-        for (node in nodes.values) {
-            checkActive()
-            if (node.point.latitude !in south..north || node.point.longitude !in west..east) continue
-            val nodeArms = roadArmsByNode[node.id].orEmpty()
-            if (nodeArms.size < 3) continue
-            val atNode = line.project(node.point) ?: continue
-            if (atNode < MATCH_METRES + 4 || atNode > line.length - MATCH_METRES - 4) continue
+        val junctionVisits = sequence {
+            for (node in nodes.values) {
+                checkActive()
+                if (node.point.latitude !in south..north || node.point.longitude !in west..east) continue
+                val arms = roadArmsByNode[node.id].orEmpty()
+                if (arms.size < 3) continue
+                // Local detours may pass the same junction again from another road.
+                for (metresAlong in line.visitsAt(node.point)) yield(Triple(node, arms, metresAlong))
+            }
+        }
+        for ((node, nodeArms, atNode) in junctionVisits) {
             val atJunctionMillis = atMillis + (route.realisticDurationSeconds * atNode / line.length * 1_000.0).toLong()
             val arms = nodeArms.distinctBy { Triple(it.way.id, it.index, it.step) }
             if (arms.size < 3) continue
@@ -206,27 +213,28 @@ internal class OsmRouteJunctions(
 
             val incomingVector = vectorOutward(from.arm).let { Vector(-it.east, -it.north) }
             val outgoingVector = vectorOutward(to.arm)
-            val cross = incomingVector.east * outgoingVector.north - incomingVector.north * outgoingVector.east
-            val dot = incomingVector.east * outgoingVector.east + incomingVector.north * outgoingVector.north
+            val cross = incomingVector.cross(outgoingVector)
+            val dot = incomingVector.dot(outgoingVector)
             val fromClass = from.arm.way.roadClass ?: continue
             val toClass = to.arm.way.roadClass ?: continue
             val fromIsBusy = waitModel.isBusy(from.arm.way.id, fromClass, from.arm.way.lanes, atJunctionMillis, from.arm.way.oneWay)
             val toIsBusy = waitModel.isBusy(to.arm.way.id, toClass, to.arm.way.lanes, atJunctionMillis, to.arm.way.oneWay)
 
-            val fromIsMinor = isMinorRoadComparedWith(fromClass, toClass) || !fromIsBusy
-            // The route's outbound arm itself is where opposing vehicles approach from. Requiring
-            // both sides of that road to share one OSM way ID misses common mapping splits at
-            // junctions (and at changes in name/ref/class). A legal reverse movement on this
-            // arm is sufficient evidence of oncoming traffic; one-way arms remain exempt.
-            val hasOncomingTraffic = permitsTravel(to.arm.way, -to.arm.step)
-            val rightFromMinor = fromIsMinor && toIsBusy && cross < -MIN_TURN_CROSS &&
-                !to.arm.way.oneWay && hasOncomingTraffic
+            val fromIsLowerClass = roadHierarchy(fromClass) < roadHierarchy(toClass)
+            val crossesOncoming = !to.arm.way.oneWay && permitsTravel(to.arm.way, -to.arm.step)
+            val rightFromSideRoad = (fromIsLowerClass || !fromIsBusy) && cross < -MIN_TURN_CROSS && crossesOncoming
+            val otherSide = if (rightFromSideRoad) opposingArm(to.arm, from.arm, arms) else null
+            // A two-lane tertiary through road can be the main road at this junction even at
+            // quiet hours. Check its connected approaches and its class relative to the side road.
+            val mappedConnector = toClass == "tertiary" && fromIsLowerClass &&
+                (to.arm.way.lanes ?: 0) >= 2 && otherSide != null
+            val rightFromMinor = rightFromSideRoad && (toIsBusy || mappedConnector)
             val straightAcrossMain = !fromIsBusy && !toIsBusy && dot > STRAIGHT_DOT &&
-                hasOpposingMainRoadFlows(roadArmsByNode[node.id].orEmpty(), incomingVector, waitModel, atJunctionMillis)
+                hasOpposingMainRoadFlows(arms, incomingVector, waitModel, atJunctionMillis)
             if (!rightFromMinor && !straightAcrossMain) continue
 
             val mainArm = if (rightFromMinor) to.arm else {
-                roadArmsByNode[node.id].orEmpty().filter { arm ->
+                arms.filter { arm ->
                     val roadClass = arm.way.roadClass ?: return@filter false
                     val vector = vectorOutward(arm)
                     kotlin.math.abs(vector.east * incomingVector.north - vector.north * incomingVector.east) >= MAIN_ROAD_CROSS_ANGLE &&
@@ -245,7 +253,7 @@ internal class OsmRouteJunctions(
                 if (rightFromMinor) RIGHT_TURN_GAP_SECONDS else STRAIGHT_GAP_SECONDS,
                 oneWay,
             )
-            if (estimate.waitSeconds < MIN_EXPECTED_WAIT_SECONDS) continue
+            if (!rightFromMinor && estimate.waitSeconds < MIN_EXPECTED_WAIT_SECONDS) continue
             val routeFraction = atNode / line.length
             val kind = if (rightFromMinor) CrossTrafficManoeuvre.RIGHT_FROM_MINOR else CrossTrafficManoeuvre.STRAIGHT_ACROSS_BUSY_ROAD
             val genericTurnCredit = if (rightFromMinor) VALHALLA_GENERIC_TURN_SECONDS else 0.0
@@ -260,22 +268,43 @@ internal class OsmRouteJunctions(
                 trafficSource = estimate.source,
                 confidence = if (estimate.hasMeasuredFlow) CrossTrafficConfidence.MAPPED_TOPOLOGY_WITH_FLOW_DATA
                     else CrossTrafficConfidence.MAPPED_ROAD_TOPOLOGY,
+                leftTurnExit = if (rightFromMinor) otherSide?.let { leftTurnExit(it, incomingVector) } else null,
             )
-            candidates += atNode to passage
+            passages += passage
         }
 
-        // A bidirectional main road represented as one OSM way has two opposing incoming arms and
-        // is counted once. A divided road mapped as two one-way carriageways has no such conflict
-        // at either crossing, allowing a suitable median to be used as a two-stage refuge.
         return CrossTrafficRouteAnalysis(
-            passages = candidates.sortedBy { it.first }.map { it.second }.distinctBy { it.nodeId to it.manoeuvre },
+            passages = passages.sortedBy { it.routeFraction },
             uncertainJunctions = uncertain,
             dataAvailable = matchedRoadJunctions > 0 || (completeMappedCoverage && uncertain == 0),
         )
     }
 
-    private fun isMinorRoadComparedWith(fromClass: String, toClass: String): Boolean =
-        roadHierarchy(fromClass) < roadHierarchy(toClass)
+    private fun opposingArm(outgoing: RoadArm, incoming: RoadArm, arms: List<RoadArm>): RoadArm? {
+        val heading = vectorOutward(outgoing)
+        val road = outgoing.way
+        val roadRef = road.tag("ref")
+        return arms.asSequence()
+            .filter { it != incoming && it != outgoing && !it.way.oneWay }
+            .filter { arm ->
+                val otherRef = arm.way.tag("ref")
+                arm.way.roadClass == road.roadClass && (roadRef == null || otherRef == null || roadRef == otherRef) &&
+                    permitsTravel(arm.way, arm.step) && permitsTravel(arm.way, -arm.step)
+            }
+            .filter { heading.dot(vectorOutward(it)) < OPPOSING_ARM_DOT }
+            .minWithOrNull(compareBy<RoadArm> { it.way.id != road.id }.thenBy { heading.dot(vectorOutward(it)) })
+    }
+
+    private fun leftTurnExit(arm: RoadArm, incoming: Vector): RouteThroughPoint? {
+        if (incoming.cross(vectorOutward(arm)) <= MIN_TURN_CROSS) return null
+        val before = pointAlongArm(arm, THROUGH_SAMPLE_METRES - 4.0, THROUGH_SAMPLE_METRES - 4.0) ?: return null
+        val point = pointAlongArm(arm, THROUGH_SAMPLE_METRES, THROUGH_SAMPLE_METRES) ?: return null
+        val east = (point.longitude - before.longitude) * cos(Math.toRadians(point.latitude))
+        val north = point.latitude - before.latitude
+        if (east == 0.0 && north == 0.0) return null
+        val heading = Math.toDegrees(atan2(east, north)).roundToInt()
+        return RouteThroughPoint(point, Math.floorMod(heading, 360))
+    }
 
     private fun roadHierarchy(roadClass: String): Int = when (roadClass) {
         "motorway", "trunk" -> 5
@@ -300,7 +329,7 @@ internal class OsmRouteJunctions(
         }
         return approaches.any { first -> approaches.any { second ->
             first.way.id == second.way.id && first.index == second.index && first.step != second.step &&
-                vectorOutward(first).dot(vectorOutward(second)) < -0.7
+                vectorOutward(first).dot(vectorOutward(second)) < OPPOSING_ARM_DOT
         } }
     }
 
@@ -355,10 +384,14 @@ internal class OsmRouteJunctions(
         return line.project(point, range.start.coerceAtLeast(0.0), range.endInclusive.coerceAtMost(line.length)) != null
     }
 
-    private fun pointAlongArm(arm: RoadArm): Coordinates? {
+    private fun pointAlongArm(
+        arm: RoadArm,
+        sampleMetres: Double = ARM_SAMPLE_METRES,
+        minimumMetres: Double = MIN_ARM_SAMPLE_METRES,
+    ): Coordinates? {
         var index = arm.index
         var current = nodes[arm.way.nodes[index]]?.point ?: return null
-        var remaining = ARM_SAMPLE_METRES
+        var remaining = sampleMetres
         while (index + arm.step in arm.way.nodes.indices) {
             val next = nodes[arm.way.nodes[index + arm.step]]?.point ?: return null
             val length = metres(current, next)
@@ -367,7 +400,7 @@ internal class OsmRouteJunctions(
             current = next
             index += arm.step
         }
-        return current.takeIf { metres(nodes[arm.way.nodes[arm.index]]?.point ?: return null, it) >= MIN_ARM_SAMPLE_METRES }
+        return current.takeIf { sampleMetres - remaining >= minimumMetres }
     }
 
     private fun permitsTravel(way: Way, direction: Int): Boolean {
@@ -392,6 +425,7 @@ internal class OsmRouteJunctions(
 
     private data class Vector(val east: Double, val north: Double) {
         fun dot(other: Vector) = east * other.east + north * other.north
+        fun cross(other: Vector) = east * other.north - north * other.east
     }
 
     private val Int.sign: Int get() = when { this < 0 -> -1; this > 0 -> 1; else -> 0 }
@@ -465,6 +499,39 @@ internal class OsmRouteJunctions(
         fun project(point: Coordinates, earliest: Double = 0.0, latest: Double = length): Double? {
             var closest = MATCH_METRES * MATCH_METRES
             var result: Double? = null
+            forEachProjection(point, earliest, latest) { along, squared ->
+                if (squared < closest) {
+                    closest = squared
+                    result = along
+                }
+            }
+            return result
+        }
+
+        fun visitsAt(point: Coordinates): List<Double> = buildList {
+            var previous = Double.NEGATIVE_INFINITY
+            var closest = Double.POSITIVE_INFINITY
+            var bestAlong = 0.0
+            forEachProjection(point, MATCH_METRES + 4, length - MATCH_METRES - 4) { along, squared ->
+                if (along - previous > MATCH_METRES * 2) {
+                    if (closest.isFinite()) add(bestAlong)
+                    closest = Double.POSITIVE_INFINITY
+                }
+                if (squared < closest) {
+                    closest = squared
+                    bestAlong = along
+                }
+                previous = along
+            }
+            if (closest.isFinite()) add(bestAlong)
+        }
+
+        private inline fun forEachProjection(
+            point: Coordinates,
+            earliest: Double,
+            latest: Double,
+            match: (along: Double, squaredDistance: Double) -> Unit,
+        ) {
             val lngScale = cos(Math.toRadians(point.latitude)) * DEGREES_TO_METRES
             for ((a, b, length, offset) in segments) {
                 if (offset > latest) break
@@ -481,12 +548,8 @@ internal class OsmRouteJunctions(
                 val dx = px - fraction * x
                 val dy = py - fraction * y
                 val squared = dx * dx + dy * dy
-                if (squared < closest) {
-                    closest = squared
-                    result = along
-                }
+                if (squared < MATCH_METRES * MATCH_METRES) match(along, squared)
             }
-            return result
         }
     }
 
@@ -496,6 +559,7 @@ internal class OsmRouteJunctions(
         const val LATITUDE_TOLERANCE = MATCH_METRES / DEGREES_TO_METRES
         const val APPROACH_METRES = 20.0
         const val ARM_SAMPLE_METRES = 18.0
+        const val THROUGH_SAMPLE_METRES = 32.0
         const val MIN_ARM_SAMPLE_METRES = 8.0
         const val ARM_MATCH_RADIUS_METRES = 45.0
         const val SIGNAL_APPROACH_MAX_METRES = 45.0
@@ -503,6 +567,7 @@ internal class OsmRouteJunctions(
         const val MIN_TURN_CROSS = 0.30
         const val STRAIGHT_DOT = 0.866
         const val MAIN_ROAD_AXIS_DOT = 0.45
+        const val OPPOSING_ARM_DOT = -0.7
         const val MAIN_ROAD_CROSS_ANGLE = 0.70
         const val RIGHT_TURN_GAP_SECONDS = 7.5
         const val STRAIGHT_GAP_SECONDS = 10.0

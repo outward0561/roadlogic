@@ -24,6 +24,9 @@ enum class RoutingMode { FASTEST, BALANCED, MAIN_ROADS_PREFERRED, SHORTEST, CUST
 
 enum class RouteProfile { FASTEST, BALANCED, MAIN_ROADS, SHORTEST, CUSTOM }
 
+/** A directed road position for a route to pass through without stopping. */
+data class RouteThroughPoint(val coordinates: Coordinates, val headingDegrees: Int)
+
 data class RoutingPreferences(
     val mode: RoutingMode = RoutingMode.BALANCED,
     val avoidTolls: Boolean = false,

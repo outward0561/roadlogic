@@ -13,11 +13,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -68,9 +76,21 @@ class ValhallaRoutingEngine(
         profile: RouteProfile,
         alternatives: Int,
         preferences: RoutingPreferences,
+        through: List<RouteThroughPoint> = emptyList(),
     ): RouteBundle {
         val locations = JsonArray().apply {
             add(JsonObject().apply { addProperty("lat", origin.latitude); addProperty("lon", origin.longitude) })
+            through.forEach { hint ->
+                add(JsonObject().apply {
+                    addProperty("lat", hint.coordinates.latitude)
+                    addProperty("lon", hint.coordinates.longitude)
+                    addProperty("type", "through")
+                    addProperty("heading", hint.headingDegrees)
+                    addProperty("heading_tolerance", 35)
+                    addProperty("radius", 10)
+                    addProperty("search_cutoff", 25)
+                })
+            }
             add(JsonObject().apply { addProperty("lat", destination.latitude); addProperty("lon", destination.longitude) })
         }
         val profileSpec = profileSpec(profile, preferences)
@@ -92,13 +112,50 @@ class ValhallaRoutingEngine(
                 addProperty("language", "en-GB")
             })
         }.toString().toRequestBody("application/json".toMediaType())
-        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/route").post(body).build()
-        return client.newCall(request).execute().use { response ->
-            val payload = response.body?.string() ?: throw IllegalStateException("Routing server returned an empty response")
-            if (!response.isSuccessful) throw IllegalStateException("Routing server error ${response.code}")
-            val parsed = ValhallaRouteParser.parse(payload, profile)
-            parsed.copy(routes = parsed.routes.map { it.copy(usesStockValhallaSpeeds = staticSignalBaseline) })
+        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/route").post(body)
+            .header("User-Agent", "RoadLogic/${BuildConfig.VERSION_NAME}")
+            .build()
+        if (usesPublicRouter) publicRouterSpacing.withLock {
+            lastPublicRequestNanos?.let { last ->
+                val sinceLastMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - last)
+                val waitMillis = 1_000L - sinceLastMillis
+                if (waitMillis > 0) delay(waitMillis)
+            }
+            lastPublicRequestNanos = System.nanoTime()
         }
+        val parsed = ValhallaRouteParser.parse(routePayload(request), profile)
+        return parsed.copy(routes = parsed.routes.map { it.copy(usesStockValhallaSpeeds = staticSignalBaseline) })
+    }
+
+    internal suspend fun calculateThrough(
+        origin: Coordinates,
+        destination: Coordinates,
+        through: List<RouteThroughPoint>,
+        profile: RouteProfile,
+        preferences: RoutingPreferences,
+    ): RoutePlan = withContext(Dispatchers.IO) {
+        require(through.isNotEmpty())
+        requestRoute(origin, destination, profile, 0, preferences, through).routes.first()
+    }
+
+    private suspend fun routePayload(request: Request): String = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                val payload = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw IOException("Routing server error ${it.code}")
+                        it.body?.string() ?: throw IOException("Routing server returned an empty response")
+                    }
+                }
+                if (continuation.isActive) continuation.resumeWith(payload)
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+            }
+        })
     }
 
     private data class CostingProfile(val costing: String, val options: JsonObject)
@@ -142,6 +199,8 @@ class ValhallaRoutingEngine(
     }
 
     companion object {
+        private val publicRouterSpacing = Mutex()
+        private var lastPublicRequestNanos: Long? = null
         private val defaultClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

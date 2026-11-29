@@ -55,36 +55,13 @@ object JunctionSelector {
         routes: List<RoutePlan>,
         settings: JunctionSettings,
         preferences: RoutingPreferences = RoutingPreferences(),
-    ): List<RoutePlan> = routesWithinTimeLimit(
-        routes,
-        settings.extraMinutes.coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES),
-        preferences,
-    )
-
-    /** Candidate pool can include a second preference's allowance; ranking still applies its own cap. */
-    fun routesForAnalysis(
-        routes: List<RoutePlan>,
-        maximumAdditionalMinutes: Int,
-        preferences: RoutingPreferences = RoutingPreferences(),
-    ): List<RoutePlan> = routesWithinTimeLimit(
-        routes,
-        maximumAdditionalMinutes.coerceIn(
-            0,
-            JunctionSettings.MAX_EXTRA_MINUTES + CrossTrafficSettings.MAX_EXTRA_MINUTES,
-        ),
-        preferences,
-    )
-
-    private fun routesWithinTimeLimit(
-        routes: List<RoutePlan>,
-        maximumAdditionalMinutes: Int,
-        preferences: RoutingPreferences,
     ): List<RoutePlan> {
         val valid = routes.filter { it.realisticDurationSeconds.isFinite() && it.realisticDurationSeconds > 0 && !it.hasConfirmedClosure }
         val preferred = valid.filter {
             (!preferences.avoidTolls || !it.hasToll) && (!preferences.avoidFerries || !it.hasFerry)
         }.ifEmpty { valid }
         val fastest = preferred.minOfOrNull { it.realisticDurationSeconds } ?: return emptyList()
+        val maximumAdditionalMinutes = settings.extraMinutes.coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES)
         return preferred.filter {
             it.realisticDurationSeconds - fastest <= maximumAdditionalMinutes * 60
         }.sortedBy { it.realisticDurationSeconds }.distinctBy { it.points }

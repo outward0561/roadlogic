@@ -38,7 +38,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.roadlogic.app.junctions.JunctionSettings
@@ -96,6 +101,7 @@ private fun MapScreen(
     val locationAvailable by model.locationAvailable.collectAsStateWithLifecycle()
     val routeBundle by model.routes.collectAsStateWithLifecycle()
     val routeIndex by model.routeIndex.collectAsStateWithLifecycle()
+    val junctionPreview by model.junctionPreview.collectAsStateWithLifecycle()
     val navigationMode by model.navigationMode.collectAsStateWithLifecycle()
     val navigationProgress by model.navigationProgress.collectAsStateWithLifecycle()
     val adaptiveLaneGuidance by model.adaptiveLaneGuidance.collectAsStateWithLifecycle()
@@ -201,7 +207,15 @@ private fun MapScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         val preview = routeBundle?.routes?.getOrNull(routeIndex)
                         Text(preview?.let { "${formatDistance(it.distanceMetres, settings.units)} · ${formatDuration(it.estimatedDurationSeconds)}" } ?: "Route details", style = MaterialTheme.typography.titleMedium)
-                        Text("Swipe up for route details", style = MaterialTheme.typography.bodySmall)
+                        val summary = when {
+                            junctionPreview.checkingCrossings -> "Checking for fewer difficult crossings…"
+                            preview?.crossTraffic?.dataAvailable == true -> {
+                                val count = preview.crossTraffic.junctionCount
+                                "$count mapped difficult crossing${if (count == 1) "" else "s"}"
+                            }
+                            else -> "Swipe up for route details"
+                        }
+                        Text(summary, style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -249,7 +263,13 @@ private fun MapScreen(
                     }) { Text("Set destination") }
                 }
                 if (destination != null) RoutePanel(model, fix, settings.units, startGpsNavigation, stopGuidance, routeZoneWarnings)
-                Text("Map © OpenStreetMap contributors · OpenFreeMap", style = MaterialTheme.typography.labelSmall)
+                val linkStyles = TextLinkStyles(style = SpanStyle(color = MaterialTheme.colorScheme.primary))
+                Text(buildAnnotatedString {
+                    append("Map © OpenStreetMap contributors · OpenFreeMap · ")
+                    withLink(LinkAnnotation.Url("https://www.openstreetmap.org/fixthemap", linkStyles)) {
+                        append("Fix the map")
+                    }
+                }, style = MaterialTheme.typography.labelSmall)
             }
                 }
             }

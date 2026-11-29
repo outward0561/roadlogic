@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14 — Find detours around difficult right turns
+
+- Recognise two-lane connecting roads such as Cooks Lane by their mapped approaches, road class and lanes. Quiet hours reduce the estimated wait.
+- When ordinary routes share a difficult right turn, check a mapped left exit with Valhalla and compare the resulting route against the configured real journey time limit.
+- Show the crossing check in the collapsed preview and wait for it to finish before starting guidance with avoidance enabled.
+- Add a Fordbridge replay using recorded routes and the bundled OSM junctions, speed limits and traffic calming.
+
 ## 0.1.13 — Improve right-turn avoidance matching
 
 - Detect legal opposing traffic directly on the route's target arm, including when the main road is split across OSM way IDs at the junction.

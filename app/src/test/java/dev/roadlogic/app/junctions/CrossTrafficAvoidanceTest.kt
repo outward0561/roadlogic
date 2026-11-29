@@ -79,6 +79,36 @@ class CrossTrafficAvoidanceTest {
         assertEquals(CrossTrafficManoeuvre.STRAIGHT_ACROSS_BUSY_ROAD, analysis.passages.single().manoeuvre)
     }
 
+    @Test fun quietHoursStillIdentifyTheTwoLaneThroughRoadAndItsLeftExit() {
+        val atNight = ZonedDateTime.of(2026, 11, 27, 23, 0, 0, 0, ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val data = network(mainClass = "tertiary", mainTags = ",\"lanes\":\"2\"")
+        val analysis = data.analyseCrossTraffic(route("right", listOf(south, centre, east)), atMillis = atNight)
+        val crossing = analysis.passages.single()
+
+        assertEquals(CrossTrafficManoeuvre.RIGHT_FROM_MINOR, crossing.manoeuvre)
+        assertTrue(crossing.expectedWaitSeconds in 0.0..4.0)
+        assertEquals(0.0, crossing.additionalSeconds, 0.0)
+        val exit = requireNotNull(crossing.leftTurnExit)
+        assertEquals(270, exit.headingDegrees)
+        assertTrue(exit.coordinates.longitude in west.longitude..centre.longitude)
+
+        val noContinuation = network(mainClass = "tertiary", mainTags = ",\"lanes\":\"2\"", mainNodes = "[2,3]")
+        assertEquals(0, noContinuation.analyseCrossTraffic(
+            route("right", listOf(south, centre, east)), atMillis = atNight,
+        ).junctionCount)
+    }
+
+    @Test fun aLeftTurnAtTheFirstVisitDoesNotHideARightTurnOnTheSecondVisit() {
+        val around = Coordinates(south.latitude, west.longitude)
+        val analysis = network().analyseCrossTraffic(
+            route("loop", listOf(south, centre, west, around, south, centre, east)), atMillis = weekdayMorning(),
+        )
+
+        val crossing = analysis.passages.single()
+        assertEquals(CrossTrafficManoeuvre.RIGHT_FROM_MINOR, crossing.manoeuvre)
+        assertTrue(crossing.routeFraction > 0.5)
+    }
+
     @Test fun mainRoadRightIntoSideRoadIsExempt() {
         val analysis = network().analyseCrossTraffic(route("into-side", listOf(west, centre, south)), atMillis = weekdayMorning())
         assertEquals(0, analysis.junctionCount)
@@ -267,6 +297,25 @@ class CrossTrafficAvoidanceTest {
         assertFalse(unknown.crossTraffic!!.dataAvailable)
         assertEquals(0, unknown.crossTraffic!!.junctionCount)
         assertTrue(unknown.selectionReason.contains("not used for automatic selection"))
+    }
+
+    @Test fun fewerMatchedCrossingsOutrankAnUnrelatedUncertainJunctionOrRoundaboutBonus() {
+        val baseline = route("base", listOf(south, centre, east), 1_000.0)
+        val safer = route("detour", listOf(west, north, east), 1_240.0)
+        val ranked = CrossTrafficSelector.rank(
+            listOf(baseline, safer),
+            mapOf(
+                baseline.id to analysis(2, expected = 8.0, additional = 0.0),
+                safer.id to analysis(0, expected = 0.0, additional = 0.0).copy(uncertainJunctions = 1),
+            ),
+            CrossTrafficSettings(),
+            standard = listOf(baseline),
+            roundaboutsByRoute = mapOf(baseline.id to 5),
+            preferRoundabouts = true,
+        )
+
+        assertEquals(safer.id, ranked.first().id)
+        assertEquals(240.0, ranked.first().crossTraffic!!.detourFromStandardSeconds!!, 0.0)
     }
 
     @Test fun unverifiedBaselineIsKeptInsteadOfTreatingItAsZeroRisk() {

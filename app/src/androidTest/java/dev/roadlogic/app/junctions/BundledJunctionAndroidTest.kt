@@ -3,17 +3,22 @@ package dev.roadlogic.app.junctions
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.routing.RoutePlan
 import dev.roadlogic.app.routing.RouteProfile
 import dev.roadlogic.app.routing.RouteScorer
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRouteParser
+import dev.roadlogic.app.routing.ValhallaRoutingEngine
+import dev.roadlogic.app.speed.BundledRoadAttributesRepository
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +32,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
@@ -64,6 +70,63 @@ class BundledJunctionAndroidTest {
         assertTrue(result.routes.all { it.crossTraffic?.dataAvailable == true })
         assertTrue(result.routes.first().id != standard.first().id)
         assertTrue(result.routes.first().crossTraffic!!.detourFromStandardSeconds!! <= 360.000001)
+    }
+
+    @Test fun fordbridgeDetourAvoidsTheTwoRightTurnsSharedByTheNormalCandidates() = runBlocking {
+        val origin = Coordinates(52.487004, -1.745348) // Hadfield Way at Anstey Croft
+        val destination = Coordinates(52.27947, -1.58485) // Warwick Castle
+        val departure = Instant.parse("2026-11-29T23:20:00Z").toEpochMilli()
+        val standardResponse = recordedResponse("fordbridge-standard")
+        val detourResponse = recordedResponse("fordbridge-through")
+        val requestBodies = CopyOnWriteArrayList<JsonObject>()
+        val router = ValhallaRoutingEngine(
+            "https://valhalla1.openstreetmap.de",
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val payload = Buffer().apply { request.body!!.writeTo(this) }.readUtf8()
+                val body = JsonParser.parseString(payload).asJsonObject
+                requestBodies += body
+                val response = if (body.getAsJsonArray("locations").size() == 2) standardResponse else detourResponse
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
+                    .body(response.toResponseBody()).build()
+            }.build(),
+            trafficLightAware = true,
+        )
+        val speedData = BundledRoadAttributesRepository(app, File(cache, "speed"))
+        val candidates = speedData.estimateRoutes(router.calculate(origin, destination, preferences = preferences).routes)
+        assertEquals(3, candidates.size)
+        assertTrue(candidates.all { it.roadSpeedEstimate != null })
+        val standard = RouteScorer.rank(candidates, preferences)
+        val junctions = repository(http = 502)
+        val before = junctions.analyseRoutes(candidates, true, atMillis = departure, allowOnline = false)
+        val reportedTurns = setOf(283061619L, 613785L) // Cooks Lane and Chester Road
+        assertTrue(before.assessments.values.all { assessment ->
+            assessment.crossTraffic.passages.map { it.nodeId }.containsAll(reportedTurns)
+        })
+
+        val result = JunctionRoutePlanner(junctions).recommend(
+            candidates, standard, JunctionSettings(), CrossTrafficSettings(), preferences,
+            allowOnline = true, departureMillis = departure,
+            findDetour = { current, through ->
+                speedData.estimateRoutes(listOf(router.calculateThrough(origin, destination, through, current.profile, preferences))).single()
+            },
+        )
+        val chosen = result.routes.first()
+        assertTrue(chosen.id !in candidates.map { it.id })
+        assertNotNull(chosen.roadSpeedEstimate)
+        assertEquals(0, chosen.crossTraffic?.junctionCount)
+        assertTrue(chosen.crossTraffic!!.detourFromStandardSeconds!! in 0.0..360.0)
+        assertEquals(15, chosen.maneuvers[1].type)
+        assertTrue(chosen.maneuvers[1].streetNames.contains("Cooks Lane"))
+        assertTrue(chosen.maneuvers.any { it.isRoundabout })
+        assertEquals(0, calls.get())
+        assertEquals(2, requestBodies.size)
+        val detourRequest = requestBodies.last()
+        val exit = detourRequest.getAsJsonArray("locations")[1].asJsonObject
+        assertEquals("through", exit["type"].asString)
+        assertEquals(241, exit["heading"].asInt)
+        assertEquals(-1.7452655, exit["lon"].asDouble, 0.000002)
+        assertEquals(0, detourRequest["alternates"].asInt)
     }
 
     @Test fun englandWalesScotlandAndNorthernIrelandWorkWithNetworkDisabled() = runBlocking {
@@ -148,19 +211,21 @@ class BundledJunctionAndroidTest {
         val result = JunctionRoutePlanner(repository(http = 502, pack = pack)).recommend(
             listOf(route), listOf(route), JunctionSettings(enabled = false), CrossTrafficSettings(enabled = false),
             preferences, allowOnline = true,
+            findDetour = { _, _ -> throw AssertionError("Requested a detour with crossing avoidance off") },
         )
         assertEquals(listOf(route), result.routes)
         assertFalse(result.routes.any { it.crossTraffic != null || it.signalDelay != null })
         assertEquals(0, calls.get())
     }
 
-    private fun recordedRoutes(name: String): List<RoutePlan> {
+    private fun recordedResponse(name: String): String {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
-        return assets.open("junction-routes/$name.json").bufferedReader().use { reader ->
-            ValhallaRouteParser.parse(reader.readText(), RouteProfile.BALANCED)
-                .routes.map { it.copy(usesStockValhallaSpeeds = true) }
-        }
+        return assets.open("junction-routes/$name.json").bufferedReader().use { it.readText() }
     }
+
+    private fun recordedRoutes(name: String): List<RoutePlan> =
+        ValhallaRouteParser.parse(recordedResponse(name), RouteProfile.BALANCED)
+            .routes.map { it.copy(usesStockValhallaSpeeds = true) }
 
     private fun repository(
         http: Int,
