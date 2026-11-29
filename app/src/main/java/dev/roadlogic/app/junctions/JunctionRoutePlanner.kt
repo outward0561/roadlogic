@@ -91,7 +91,7 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
         val baselineVerified = baselineId != null && crossings[baselineId]?.dataAvailable == true
         val incompleteAlternative = analysisRoutes.any { crossings[it.id]?.dataAvailable != true }
         val notice = when {
-            !baselineVerified -> "Busy-road crossing avoidance could not verify the standard route, so it was kept."
+            !baselineVerified -> "Busy-road crossing avoidance could not verify the standard route because road matching was incomplete, so it was kept."
             incompleteAlternative -> "Some alternatives could not be checked for busy-road crossings and were excluded from automatic selection."
             else -> null
         }
