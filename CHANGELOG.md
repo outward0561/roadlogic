@@ -119,3 +119,4 @@ Validation for 0.1.1: [CI run 43283470067](https://github.com/outward0561/roadlo
 - Send larger Overpass queries with POST to avoid URL-length failures; allow the route-specific response size separately from map signal tiles.
 - Retry transient failures from the UK regional service against the public Overpass endpoint, while respecting HTTP 429 and Retry-After.
 - Surface specific timeout, rate-limit, and service failure reasons in route details.
+- [CI run 46223369456](https://github.com/outward0561/roadlogic/actions/runs/46223369456) passed 109 JVM tests and 28 Android emulator tests (zero failures/errors; one optional skip per suite), built the APK, and uploaded artifact 15294723449.

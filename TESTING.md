@@ -70,6 +70,10 @@ The public router accepted the base-speed request and returned two alternatives.
 
 The debug APK built successfully. CI passed 75 JVM and 27 Android emulator tests. One opt-in live test was skipped in each suite. [Build and test run](https://github.com/outward0561/roadlogic/actions/runs/45915936384)
 
+## Route junction query reliability (0.1.7)
+
+CI [run 46223369456](https://github.com/outward0561/roadlogic/actions/runs/46223369456) passed 109 JVM tests (zero failures/errors, one optional skip) and 28 Android 10 emulator tests (zero failures/errors, one opt-in skip), and verified/uploaded the debug APK as artifact 15294723449. New tests cover narrow route corridor construction, candidate-route union, POST transport, regional fallback selection, and respecting rate limits. A manual bounded Overpass POST for a representative 19.6 km corridor returned HTTP 200 with a complete 679 KB response in about five seconds. This network check is not a physical-phone route calculation; endpoint availability and complex long-route performance can still vary.
+
 ## DfT historic crossing counts and offline zone boundaries (0.1.6)
 
 GitHub Actions [run 45936546988](https://github.com/outward0561/roadlogic/actions/runs/45936546988) passed `testDebugUnitTest`, `assembleDebug`, and Android 10 emulator regression tests. The JVM suite reported 105 tests, zero failures/errors, and one optional skip; the Android suite reported 28 tests, zero failures/errors, and one opt-in skip. CI verified that the debug APK exists and uploaded artifact `roadlogic-debug-apk` (artifact ID `15170986741`).
