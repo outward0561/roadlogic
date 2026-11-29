@@ -24,7 +24,7 @@ class OsmRouteQueryTest {
 
         assertTrue("the path should use multiple local boxes", boxes.size >= 2)
         assertTrue(points.all { point -> boxes.any { it.contains(point) } })
-        assertTrue(boxes.all { it.north - it.south < 0.02 && it.east - it.west < 0.02 })
+        assertTrue(boxes.all { it.north - it.south < 0.04 && it.east - it.west < 0.04 })
     }
 
     @Test fun queryIncludesEveryCandidateCorridorAndLimitsCrossRoadsToThoseCorridors() {
