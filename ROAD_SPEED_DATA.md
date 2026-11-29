@@ -27,6 +27,8 @@ The initial model assumes 1.0 m/s² acceleration and 1.5 m/s² deceleration arou
 - Bundled speed-limit time replaces the Valhalla segment time only on successfully matched, explicitly tagged segments; Valhalla remains the route engine and fallback.
 - This pack does not make routing offline. Valhalla still calculates routes through the configured routing service.
 
+The 28 November 2026 bundle contains 695 tiles, 9,915,560 road segments and 140,294 traffic-calming features. Checksums and SQLite integrity passed; the Android 10 emulator test loaded the Birmingham route tiles and calculated an estimate without a network data request. See [the CI run](https://github.com/outward0561/roadlogic/actions/runs/46246774884). No physical-phone or real-driving validation is claimed.
+
 ## Rebuilding the pack
 
 Use an ascending-node Geofabrik PBF and the corresponding country coverage GeoJSON. Install `osmium` from `tools/requirements-road-data.txt`, then run:
