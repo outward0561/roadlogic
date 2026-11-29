@@ -179,7 +179,7 @@ internal class OsmRouteJunctions(
             if (nodeArms.size < 3) continue
             val atNode = line.project(node.point) ?: continue
             if (atNode < MATCH_METRES + 4 || atNode > line.length - MATCH_METRES - 4) continue
-            val atJunctionMillis = atMillis + (route.durationSeconds * atNode / line.length * 1_000.0).toLong()
+            val atJunctionMillis = atMillis + (route.realisticDurationSeconds * atNode / line.length * 1_000.0).toLong()
             val arms = nodeArms.distinctBy { Triple(it.way.id, it.index, it.step) }
             if (arms.size < 3) continue
 

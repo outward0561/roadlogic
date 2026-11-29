@@ -27,7 +27,7 @@ class ValhallaRouteParserTest {
               "trip": {
                 "summary": {"length": 0.2, "time": 60, "cost": 75, "has_highway": true, "has_toll": true, "has_ferry": false},
                 "legs": [{"shape": "$encodedShape", "maneuvers": [
-                  {"type": 1, "instruction": "Head north.", "begin_shape_index": 0, "length": 0.05},
+                  {"type": 1, "instruction": "Head north.", "begin_shape_index": 0, "end_shape_index": 2, "time": 9.72, "length": 0.05},
                   {"type": 26, "instruction": "Enter the roundabout and take the third exit.", "begin_shape_index": 1, "length": 0.1, "roundabout_exit_count": 3,
                    "lanes": [
                      {"directions": ["left"], "valid": false, "active": false},
@@ -44,6 +44,8 @@ class ValhallaRouteParserTest {
         assertEquals(2, routes.routes.size)
         assertEquals(200.0, routes.routes[0].distanceMetres, 0.001)
         assertEquals(3, routes.routes[0].maneuvers[1].roundaboutExitNumber)
+        assertEquals(2, routes.routes[0].maneuvers[0].endShapeIndex)
+        assertEquals(9.72, routes.routes[0].maneuvers[0].durationSeconds!!, 0.001)
         val lanes = routes.routes[0].maneuvers[1].laneGuidance!!
         assertEquals(2, lanes.lanes.size)
         assertEquals(dev.roadlogic.app.lanes.LaneConfidence.HIGH, lanes.confidence)

@@ -23,14 +23,14 @@ object RouteScorer {
             (!preferences.avoidTolls || !route.hasToll) &&
                 (!preferences.avoidFerries || !route.hasFerry)
         }.ifEmpty { closureCandidates }
-        val fastestSeconds = closureCandidates.minOf { it.durationSeconds.coerceAtLeast(0.0) }
+        val fastestSeconds = closureCandidates.minOf { it.realisticDurationSeconds.coerceAtLeast(0.0) }
         val withinAllowance = when (preferences.mode) {
             RoutingMode.BALANCED, RoutingMode.MAIN_ROADS_PREFERRED -> {
                 val allowanceSeconds = min(
                     preferences.maximumExtraMinutes.coerceAtLeast(0.0) * 60.0,
                     fastestSeconds * preferences.maximumExtraFraction.coerceAtLeast(0.0),
                 )
-                preferred.filter { it.durationSeconds <= fastestSeconds + allowanceSeconds }
+                preferred.filter { it.realisticDurationSeconds <= fastestSeconds + allowanceSeconds }
                     .ifEmpty { preferred }
             }
             else -> preferred
@@ -38,11 +38,11 @@ object RouteScorer {
 
         return withinAllowance.map { score(it, preferences, closureFreeAvailable) }
             .sortedWith(compareBy<RoutePlan> { it.cost?.selectionScore ?: Double.POSITIVE_INFINITY }
-                .thenBy { it.durationSeconds })
+                .thenBy { it.realisticDurationSeconds })
     }
 
     private fun score(route: RoutePlan, preferences: RoutingPreferences, closureFreeAvailable: Boolean): RoutePlan {
-        val time = route.durationSeconds.coerceAtLeast(0.0)
+        val time = route.realisticDurationSeconds.coerceAtLeast(0.0)
         val manoeuvres = route.maneuvers.filterNot { it.type == 1 || it.type == 4 }
         val complexManoeuvres = manoeuvres.count { it.type in setOf(11, 12, 13, 14, 26) }
         val avoidPenalty = (if (preferences.avoidTolls && route.hasToll) 1_800.0 else 0.0) +

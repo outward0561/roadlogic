@@ -23,6 +23,7 @@ data class NavigationProgress(
     val completed: Boolean,
     val projectedDistanceAlongMetres: Double = 0.0,
     val distanceFromRouteMetres: Double = Double.POSITIVE_INFINITY,
+    val speedLimitMetresPerSecond: Double? = null,
 )
 
 class RouteProgressTracker(private val route: RoutePlan) {
@@ -63,7 +64,9 @@ class RouteProgressTracker(private val route: RoutePlan) {
         }
         val remaining = (geometryLengthMetres - alongMetres).coerceAtLeast(0.0)
         val fraction = alongMetres / geometryLengthMetres
-        val duration = route.durationSeconds * remaining / geometryLengthMetres +
+        val drivingRemaining = route.roadSpeedEstimate?.remainingSeconds(alongMetres)
+            ?: route.durationSeconds * remaining / geometryLengthMetres
+        val duration = drivingRemaining +
             (route.signalDelay?.additionalSecondsRemaining(fraction) ?: 0.0) +
             (if (route.usesStockValhallaSpeeds) route.crossTraffic?.additionalSecondsRemaining(fraction) ?: 0.0 else 0.0)
         val nextIndex = route.maneuvers.indexOfFirst { maneuver ->
@@ -88,6 +91,7 @@ class RouteProgressTracker(private val route: RoutePlan) {
             completed = usableFix && remaining < 15.0 && distanceMetres(position, route.points.last()) < 25.0,
             projectedDistanceAlongMetres = nearest.distanceAlongMetres,
             distanceFromRouteMetres = nearest.distanceFromRouteMetres,
+            speedLimitMetresPerSecond = route.roadSpeedEstimate?.speedLimitAt(alongMetres),
         )
     }
 

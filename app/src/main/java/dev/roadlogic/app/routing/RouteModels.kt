@@ -4,6 +4,7 @@ import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.junctions.RouteSignalDelay
 import dev.roadlogic.app.junctions.CrossTrafficRouteAnalysis
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
+import dev.roadlogic.app.speed.RoadSpeedEstimate
 
 data class RouteManeuver(
     val type: Int,
@@ -13,6 +14,8 @@ data class RouteManeuver(
     val roundaboutExitNumber: Int?,
     val laneGuidance: ManeuverLaneGuidance? = null,
     val streetNames: List<String> = emptyList(),
+    val endShapeIndex: Int = beginShapeIndex,
+    val durationSeconds: Double? = null,
 ) {
     val isRoundabout: Boolean get() = type == 26
 }
@@ -61,12 +64,14 @@ data class RoutePlan(
     val usesStockValhallaSpeeds: Boolean = false,
     val signalDelay: RouteSignalDelay? = null,
     val crossTraffic: CrossTrafficRouteAnalysis? = null,
+    val roadSpeedEstimate: RoadSpeedEstimate? = null,
 ) {
-    val estimatedDurationSeconds get() = durationSeconds +
+    val drivingDurationSeconds get() = roadSpeedEstimate?.durationSeconds ?: durationSeconds
+    val estimatedDurationSeconds get() = drivingDurationSeconds +
         (signalDelay?.additionalSeconds ?: 0.0) +
         (if (usesStockValhallaSpeeds) crossTraffic?.additionalSeconds ?: 0.0 else 0.0)
     /** Adds modeled junction waits for route comparison and the configured detour cap. */
-    val realisticDurationSeconds get() = durationSeconds +
+    val realisticDurationSeconds get() = drivingDurationSeconds +
         (signalDelay?.additionalSeconds ?: 0.0) + (crossTraffic?.additionalSeconds ?: 0.0)
 }
 

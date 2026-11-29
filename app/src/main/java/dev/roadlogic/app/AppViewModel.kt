@@ -33,6 +33,9 @@ import dev.roadlogic.app.traffic.TflTrafficProvider
 import dev.roadlogic.app.traffic.TrafficIncidentProvider
 import dev.roadlogic.app.zones.RoadZoneData
 import dev.roadlogic.app.zones.RoadZoneRepository
+import dev.roadlogic.app.speed.BundledRoadAttributesRepository
+import dev.roadlogic.app.speed.RoadSpeedEtaCalculator
+import dev.roadlogic.app.speed.RoadSpeedMatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -58,6 +61,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
     private val junctionPlanner = JunctionRoutePlanner(junctionRepository)
     private val roadZoneRepository = RoadZoneRepository(context)
+    private val roadAttributesRepository = BundledRoadAttributesRepository(context)
     private val mutableRoadZoneData = MutableStateFlow<RoadZoneData?>(null)
     val roadZoneData = mutableRoadZoneData.asStateFlow()
     val mappedSignals = junctionRepository.signals
@@ -385,7 +389,7 @@ class AppViewModel(context: Context) : ViewModel() {
                             fetchedAtMillis = feed.fetchedAtMillis,
                             successful = feed.successful,
                             statusMessage = if (feed.queriedRoadIds.isNotEmpty()) {
-                                "${feed.statusMessage} Route times remain Valhalla baseline estimates; TfL does not provide live speeds here."
+                                "${feed.statusMessage} TfL disruptions do not provide live speeds; route times use mapped OSM speed limits where available."
                             } else feed.statusMessage,
                             matchesByRouteId = matches,
                         )
@@ -396,9 +400,28 @@ class AppViewModel(context: Context) : ViewModel() {
                             source = trafficProvider.source,
                             fetchedAtMillis = System.currentTimeMillis(),
                             successful = false,
-                            statusMessage = "TfL disruption feed unavailable: ${exception.message ?: "network error"}. Route times remain Valhalla baseline estimates.",
+                            statusMessage = "TfL disruption feed unavailable: ${exception.message ?: "network error"}. Route times use bundled OSM speed limits where available.",
                             matchesByRouteId = emptyMap(),
                         )
+                    }
+                }
+                val roadData = roadAttributesRepository.load(routesForScoring)
+                if (roadData != null) {
+                    routesForScoring = withContext(Dispatchers.Default) {
+                        val speedMatcher = RoadSpeedMatcher.matcher(roadData)
+                        routesForScoring.map { route ->
+                            if (!roadData.covers(route)) route
+                            else {
+                                val matches = speedMatcher.match(route)
+                                val estimate = RoadSpeedEtaCalculator.estimate(
+                                    route = route,
+                                    matchedEdges = matches.edges,
+                                    calmingFeatures = matches.calmingFeatures,
+                                    snapshotDate = roadData.snapshotDate,
+                                )
+                                route.copy(roadSpeedEstimate = estimate)
+                            }
+                        }
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)

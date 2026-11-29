@@ -207,7 +207,7 @@ internal class BundledJunctionData(
 internal class JunctionPackManifest private constructor(
     val date: String,
     val tiles: Map<String, Tile>,
-    private val polygons: List<List<List<Coordinates>>>,
+    val polygons: List<List<List<Coordinates>>>,
 ) {
     data class Tile(val bytes: Long, val sha256: String)
 

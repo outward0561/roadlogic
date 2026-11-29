@@ -80,14 +80,14 @@ object JunctionSelector {
         maximumAdditionalMinutes: Int,
         preferences: RoutingPreferences,
     ): List<RoutePlan> {
-        val valid = routes.filter { it.durationSeconds.isFinite() && it.durationSeconds > 0 && !it.hasConfirmedClosure }
+        val valid = routes.filter { it.realisticDurationSeconds.isFinite() && it.realisticDurationSeconds > 0 && !it.hasConfirmedClosure }
         val preferred = valid.filter {
             (!preferences.avoidTolls || !it.hasToll) && (!preferences.avoidFerries || !it.hasFerry)
         }.ifEmpty { valid }
-        val fastest = preferred.minOfOrNull { it.durationSeconds } ?: return emptyList()
+        val fastest = preferred.minOfOrNull { it.realisticDurationSeconds } ?: return emptyList()
         return preferred.filter {
-            it.durationSeconds - fastest <= maximumAdditionalMinutes * 60
-        }.sortedBy { it.durationSeconds }.distinctBy { it.points }
+            it.realisticDurationSeconds - fastest <= maximumAdditionalMinutes * 60
+        }.sortedBy { it.realisticDurationSeconds }.distinctBy { it.points }
     }
 
     fun rank(
@@ -107,7 +107,7 @@ object JunctionSelector {
         val ranked = adjusted.sortedWith(
             compareBy<RoutePlan> { it.estimatedDurationSeconds }
                 .thenByDescending { if (settings.preferRoundabouts) analyses.getValue(it.id).roundabouts else 0 }
-                .thenBy { it.durationSeconds },
+                .thenBy { it.realisticDurationSeconds },
         )
         val baseline = adjusted.firstOrNull { it.points == standard.firstOrNull()?.points } ?: adjusted.first()
         val usesModel = baseline.usesStockValhallaSpeeds
@@ -148,7 +148,7 @@ object JunctionSelector {
             val junctions = analyses.getValue(route.id)
             var extraSoFar = 0.0
             val waits = junctions.passages.sortedBy { it.routeFraction }.map { signal ->
-                val arrival = departureMillis + ((route.durationSeconds * signal.routeFraction + extraSoFar) * 1000).toLong()
+                val arrival = departureMillis + ((route.realisticDurationSeconds * signal.routeFraction + extraSoFar) * 1000).toLong()
                 val learned = if (settings.learnWaits) signal.approach?.let { learnedWait(it, arrival) } else null
                 val expected = learned ?: fallback
                 val extra = if (route.usesStockValhallaSpeeds) {

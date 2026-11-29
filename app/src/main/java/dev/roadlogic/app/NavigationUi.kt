@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -115,6 +119,33 @@ fun RoutePanel(
     }
 
     Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
+    if (route.roadSpeedEstimate == null) {
+        Text("UK road-speed data does not cover this route; Valhalla timing is used.", style = MaterialTheme.typography.bodySmall)
+    }
+    route.roadSpeedEstimate?.let { estimate ->
+        val currentLimit = progress?.let { estimate.speedLimitAt(it.projectedDistanceAlongMetres) }
+        val firstLimit = estimate.segments.firstNotNullOfOrNull { it.speedLimitMetresPerSecond }
+        val shownLimit = currentLimit ?: if (progress == null) firstLimit else null
+        Text(
+            shownLimit?.let {
+                "${if (progress == null) "First mapped speed limit" else "Mapped speed limit"}: ${formatPostedSpeed(it, units)}"
+            } ?: "No mapped speed limit ${if (progress == null) "at the route start" else "on this road"}; using Valhalla timing there.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "OSM speed limits mapped on ${"%.0f".format(Locale.UK, estimate.speedLimitCoverage * 100)}% of this route",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text("Static map estimate; live traffic and temporary limits are not included.", style = MaterialTheme.typography.labelSmall)
+        if (estimate.bumpCount > 0) {
+            Text(
+                "${estimate.bumpCount} mapped traffic-calming feature${if (estimate.bumpCount == 1) "" else "s"} · " +
+                    "about ${formatSignalWait(estimate.bumpDelaySeconds)} modelled slowdown",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        estimate.snapshotDate?.let { Text("Road data: OpenStreetMap · $it", style = MaterialTheme.typography.labelSmall) }
+    }
     if (junctionPreview.checking) Text("Checking junctions…", style = MaterialTheme.typography.bodySmall)
     junctionPreview.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (route.selectionReason.isNotBlank()) {
@@ -168,6 +199,10 @@ fun RoutePanel(
                     label = {
                         Column {
                             Text("Route ${index + 1} · ${formatDuration(alternative.estimatedDurationSeconds)}")
+                            alternative.roadSpeedEstimate?.let { estimate ->
+                                Text("${"%.0f".format(Locale.UK, estimate.speedLimitCoverage * 100)}% limits · ${estimate.bumpCount} calming features",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
                             alternative.signalDelay?.let {
                                 Text("${it.junctionCount} signals · ${formatSignalWait(it.expectedSeconds)} wait",
                                     style = MaterialTheme.typography.labelSmall)
@@ -195,7 +230,7 @@ fun RoutePanel(
     } else {
         if (progress?.completed == true) Text("Arrived at destination", style = MaterialTheme.typography.titleMedium)
         else {
-            Text("${formatDistance(progress?.distanceRemainingMetres ?: route.distanceMetres, units)} remaining · ${formatDuration(progress?.durationRemainingSeconds ?: route.durationSeconds)}")
+            Text("${formatDistance(progress?.distanceRemainingMetres ?: route.distanceMetres, units)} remaining · ${formatDuration(progress?.durationRemainingSeconds ?: route.estimatedDurationSeconds)}")
             Text("ETA ${formatArrival(progress?.estimatedArrivalMillis ?: System.currentTimeMillis())}")
         }
         if (progress?.offRoute == true) Text("Off route · recalculating", color = MaterialTheme.colorScheme.error)
@@ -275,6 +310,19 @@ fun NavigationBanner(progress: NavigationProgress, units: DistanceUnits, laneTim
         if (laneTiming?.showLanes == true) {
             maneuver?.laneGuidance?.takeIf { it.confidence != LaneConfidence.LOW }?.let {
                 LaneGuidanceDiagram(it, laneTiming.stage, laneTiming.diagramScale)
+            }
+        }
+        progress.speedLimitMetresPerSecond?.let { limit ->
+            val label = formatPostedSpeed(limit, units)
+            Box(
+                Modifier.size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(3.dp, Color(0xFFD52B2B), CircleShape)
+                    .semantics { contentDescription = "Mapped speed limit $label" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label.substringBefore(' '), color = Color.Black, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -372,6 +420,12 @@ fun formatDuration(seconds: Double): String {
     val minutes = (seconds / 60).roundToInt().coerceAtLeast(0)
     val hours = minutes / 60
     return if (hours > 0) "${hours}h ${minutes % 60}m" else "${minutes} min"
+}
+
+private fun formatPostedSpeed(metresPerSecond: Double, units: DistanceUnits): String = if (units == DistanceUnits.IMPERIAL) {
+    "${(metresPerSecond * 2.236936).roundToInt()} mph"
+} else {
+    "${(metresPerSecond * 3.6).roundToInt()} km/h"
 }
 
 private fun formatSignalWait(seconds: Double): String {

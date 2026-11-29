@@ -14,6 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test UK road data importer
+        run: |
+          python3 -m venv /tmp/roadlogic-road-data-env
+          /tmp/roadlogic-road-data-env/bin/pip install -r tools/requirements-road-data.txt
+          /tmp/roadlogic-road-data-env/bin/python tools/test_import_uk_road_data.py
+      - name: Verify bundled UK road data
+        run: python3 tools/verify_uk_road_data.py app/src/main/assets/uk-road-data
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -69,6 +76,16 @@ jobs:
                   with archive.open(prefix + tile + '.sqlite.gzip') as payload:
                       assert payload.read(2) == bytes([0x1f, 0x8b]), tile
               print(f"UK junction snapshot {manifest['snapshot']}, {len(sizes)} tiles, {sum(sizes)} bytes")
+              road_prefix = 'assets/uk-road-data/'
+              roads = json.loads(archive.read(road_prefix + 'manifest.json'))
+              assert roads['tiles'] and roads['licence'] == 'ODbL-1.0'
+              assert archive.read(road_prefix + 'NOTICE.txt')
+              road_sizes = [archive.getinfo(road_prefix + tile + '.sqlite.gzip').file_size for tile in roads['tiles']]
+              assert all(size > 0 for size in road_sizes)
+              for tile in roads['tiles']:
+                  with archive.open(road_prefix + tile + '.sqlite.gzip') as payload:
+                      assert payload.read(2) == bytes([0x1f, 0x8b]), tile
+              print(f"UK road-speed snapshot {roads['snapshot']}, {len(road_sizes)} tiles, {sum(road_sizes)} bytes")
           print(f"Debug APK {apk.stat().st_size} bytes")
           for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
               roots = [ET.parse(p).getroot() for p in glob.glob(pattern, recursive=True)]

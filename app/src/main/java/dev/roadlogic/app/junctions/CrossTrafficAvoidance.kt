@@ -215,7 +215,7 @@ object CrossTrafficSelector {
         if (routes.any { analyses[it.id]?.dataAvailable != true }) return standard
 
         val annotated = routes.map { route -> route.copy(crossTraffic = analyses.getValue(route.id)) }
-        val valid = annotated.filter { it.durationSeconds.isFinite() && it.durationSeconds > 0.0 && !it.hasConfirmedClosure }
+        val valid = annotated.filter { it.realisticDurationSeconds.isFinite() && it.realisticDurationSeconds > 0.0 && !it.hasConfirmedClosure }
         if (valid.isEmpty()) return standard
         val preferred = valid.filter { route ->
             (!preferences.avoidTolls || !route.hasToll) && (!preferences.avoidFerries || !route.hasFerry)

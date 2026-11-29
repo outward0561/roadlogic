@@ -177,6 +177,10 @@ object ValhallaRouteParser {
                 roundaboutExitNumber = maneuver.get("roundabout_exit_count")?.takeUnless { it.isJsonNull }?.asInt?.takeIf { it > 0 },
                 laneGuidance = parseLaneGuidance(maneuver),
                 streetNames = maneuver.getAsJsonArray("street_names")?.mapNotNull { it.takeUnless { name -> name.isJsonNull }?.asString } ?: emptyList(),
+                endShapeIndex = maneuver.get("end_shape_index")?.takeUnless { it.isJsonNull }?.asInt
+                    ?.also { require(it in points.indices && it >= maneuver.requireInt("begin_shape_index")) }
+                    ?: maneuver.requireInt("begin_shape_index"),
+                durationSeconds = maneuver.doubleOrNull("time")?.takeIf { it.isFinite() && it >= 0.0 },
             )
         } ?: emptyList()
         return RoutePlan(

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11 — UK speed limits and traffic-calming ETA
+
+- Add an ODbL-licensed UK OSM road-attribute bundle and reproducible Geofabrik importer for explicit and direction-specific speed limits and traffic-calming features.
+- Match Valhalla route geometry to vehicle-road segments. Use mapped posted limits for cruising-time estimates, Valhalla maneuver timing where limits are missing, and brake/acceleration profiles around mapped bumps and related calming features.
+- Use the modeled route duration in route ranking, preview ETA, arrival time and remaining-time guidance; display the mapped speed limit, road-data coverage and estimated calming delay.
+- Add deterministic parsing, route-matching, ETA and importer tests.
+
 ## 0.1.10 — UK junction data in the APK
 
 - Bundle route junction geometry from a national Geofabrik extract under ODbL. Traffic-light and busy-road crossing checks can run on covered routes when Overpass is unavailable.
