@@ -6,7 +6,9 @@
 - Keep full busy-road geometry needed for DfT matching while limiting side-road coordinates to the route corridor.
 - Raise the Overpass query budget to 25 seconds and Android request deadline to 30 seconds.
 - Apply the five-second request spacing from query start, so a slow failure does not block the lighter signal-only fallback.
-- Add regression tests for corridor compaction and timeout fallback spacing. CI validation is pending.
+- Add regression tests for corridor compaction, sharp-turn preservation, way filtering and timeout fallback spacing.
+- A manual Overpass query for three Valhalla alternatives returned valid JSON (about 2.5 MB) in about 18 seconds.
+- [CI run 46229844591](https://github.com/outward0561/roadlogic/actions/runs/46229844591) passed 114 JVM tests and 28 Android emulator tests (zero failures/errors; one optional skip per suite), built the debug APK, and uploaded it as artifact [15297840857](https://github.com/outward0561/roadlogic/actions/runs/46229844591/artifacts/15297840857).
 
 ## 0.1.8 — Fix route junction query cooldown
 
