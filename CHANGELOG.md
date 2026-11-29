@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — UK junction data in the APK
+
+- Bundle route junction geometry from a national Geofabrik extract under ODbL. Traffic-light and busy-road crossing checks can run on covered routes when Overpass is unavailable.
+- Show the route preview while junction checks run and hold manual choices when the results arrive.
+- Use saved DfT traffic counts during scoring and refresh available counts separately from route calculation.
+- Add deterministic Android tests for a Birmingham journey with an unavailable junction service, coverage in all four UK nations, a damaged data file, cached topology and provider rate limits.
+- The included OSM snapshot is dated 27 November 2026. All 719 tiles passed checksum and SQLite integrity checks. The compressed junction files total 300,088,373 bytes.
+
 ## 0.1.9 — Reduce route junction query timeouts
 
 - Merge adjacent route-corridor boxes when their combined area stays close to the original, and limit connected map features to vehicle roads.

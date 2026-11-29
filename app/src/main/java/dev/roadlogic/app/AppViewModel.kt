@@ -5,11 +5,11 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import dev.roadlogic.app.junctions.JunctionDataUnavailable
-import dev.roadlogic.app.junctions.JunctionSelector
+import dev.roadlogic.app.junctions.JunctionRoutePlanner
+import dev.roadlogic.app.junctions.JunctionRouteRecommendation
 import dev.roadlogic.app.junctions.JunctionSettings
 import dev.roadlogic.app.junctions.CrossTrafficSettings
-import dev.roadlogic.app.junctions.CrossTrafficSelector
+import dev.roadlogic.app.junctions.reconcileRoutePreview
 import dev.roadlogic.app.junctions.SignalWaitRecorder
 import dev.roadlogic.app.junctions.SignalWaitStore
 import dev.roadlogic.app.navigation.NavigationProgress
@@ -46,10 +46,17 @@ import kotlinx.coroutines.withContext
 
 enum class NavigationMode { NONE, GPS, SIMULATION }
 
+data class JunctionPreviewStatus(
+    val checking: Boolean = false,
+    val notice: String? = null,
+    val snapshotDate: String? = null,
+)
+
 class AppViewModel(context: Context) : ViewModel() {
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
+    private val junctionPlanner = JunctionRoutePlanner(junctionRepository)
     private val roadZoneRepository = RoadZoneRepository(context)
     private val mutableRoadZoneData = MutableStateFlow<RoadZoneData?>(null)
     val roadZoneData = mutableRoadZoneData.asStateFlow()
@@ -112,6 +119,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val mutableRoutes = MutableStateFlow<RouteBundle?>(null)
     private val mutableRouteIndex = MutableStateFlow(0)
     private val mutableRouting = MutableStateFlow(false)
+    private val mutableJunctionPreview = MutableStateFlow(JunctionPreviewStatus())
     private val mutableRouteError = MutableStateFlow<String?>(null)
     private val mutableRouteTrafficState = MutableStateFlow<RouteTrafficState?>(null)
     private val mutableNavigationMode = MutableStateFlow(NavigationMode.NONE)
@@ -121,6 +129,8 @@ class AppViewModel(context: Context) : ViewModel() {
     private val laneGuidanceController = AdaptiveLaneGuidanceController()
     private var tracker: RouteProgressTracker? = null
     private var routingJob: Job? = null
+    private var surveyRefreshJob: Job? = null
+    private var chosenPreviewRouteId: String? = null
     private var placeSearchJob: Job? = null
     private var visibleSignalJob: Job? = null
     private var latestSignalBounds: dev.roadlogic.app.junctions.OsmMapBounds? = null
@@ -143,6 +153,7 @@ class AppViewModel(context: Context) : ViewModel() {
     val routes = mutableRoutes.asStateFlow()
     val routeIndex = mutableRouteIndex.asStateFlow()
     val routing = mutableRouting.asStateFlow()
+    val junctionPreview = mutableJunctionPreview.asStateFlow()
     val routeError = mutableRouteError.asStateFlow()
     val routeTrafficState = mutableRouteTrafficState.asStateFlow()
     val navigationMode = mutableNavigationMode.asStateFlow()
@@ -225,9 +236,7 @@ class AppViewModel(context: Context) : ViewModel() {
     fun selectDestination(coordinates: Coordinates) {
         stopNavigation()
         mutableDestinationLabel.value = null
-        routingJob?.cancel()
-        routeRequestId++
-        mutableRouting.value = false
+        cancelRoutePlanning()
         mutableDestination.value = coordinates
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
@@ -237,9 +246,7 @@ class AppViewModel(context: Context) : ViewModel() {
     fun clearDestination() {
         stopNavigation()
         mutableDestinationLabel.value = null
-        routingJob?.cancel()
-        routeRequestId++
-        mutableRouting.value = false
+        cancelRoutePlanning()
         mutableDestination.value = null
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
@@ -295,19 +302,18 @@ class AppViewModel(context: Context) : ViewModel() {
     }
     fun setManualOrigin(coordinates: Coordinates?) {
         stopNavigation()
-        routingJob?.cancel()
-        routeRequestId++
-        mutableRouting.value = false
+        cancelRoutePlanning()
         mutableManualOrigin.value = coordinates
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
         if (mutableDestination.value != null) calculateRoute()
     }
     fun selectRoute(index: Int) {
-        if (mutableNavigationMode.value == NavigationMode.NONE && index in (mutableRoutes.value?.routes?.indices ?: IntRange.EMPTY)) {
-            mutableRouteIndex.value = index
-            mutableNavigationProgress.value = null
-        }
+        if (mutableNavigationMode.value != NavigationMode.NONE) return
+        val route = mutableRoutes.value?.routes?.getOrNull(index) ?: return
+        chosenPreviewRouteId = route.id
+        mutableRouteIndex.value = index
+        mutableNavigationProgress.value = null
     }
 
     fun refreshRoutePreviewAfterSettings() {
@@ -340,8 +346,9 @@ class AppViewModel(context: Context) : ViewModel() {
             mutableRouteError.value = "Choose a starting point or enable location."
             return
         }
-        routingJob?.cancel()
-        val requestId = ++routeRequestId
+        cancelRoutePlanning()
+        val requestId = routeRequestId
+        val planningPreview = mutableNavigationMode.value == NavigationMode.NONE
         val junctionOptions = junctionSettings.value
         val crossTrafficOptions = crossTrafficSettings()
         requestedJunctionSettings = junctionOptions
@@ -395,92 +402,44 @@ class AppViewModel(context: Context) : ViewModel() {
                     }
                 }
                 val standard = RouteScorer.rank(routesForScoring, preferences)
-                val analysisRoutes = when {
-                    junctionOptions.enabled && crossTrafficOptions.enabled -> JunctionSelector.routesForAnalysis(
-                        routesForScoring,
-                        junctionOptions.extraMinutes.coerceIn(0, JunctionSettings.MAX_EXTRA_MINUTES) +
-                            crossTrafficOptions.maximumExtraMinutes,
-                        preferences,
-                    )
-                    junctionOptions.enabled -> JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
-                    crossTrafficOptions.enabled -> standard
-                    else -> emptyList()
-                }
-                val selectedRoutes = if (analysisRoutes.isEmpty()) standard else try {
-                    val analyses = junctionRepository.analyseRoutes(
-                        analysisRoutes,
-                        includeCrossTraffic = crossTrafficOptions.enabled,
-                    )
-                    val signalRanked = if (junctionOptions.enabled) {
-                        JunctionSelector.rank(
-                            analysisRoutes,
-                            analyses.mapValues { it.value.signals },
-                            junctionOptions,
-                            standard,
-                            preferences,
-                        ) { approach, arrival ->
-                            signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
-                        }
-                    } else standard
-                    if (crossTrafficOptions.enabled) {
-                        val crossCandidates = if (junctionOptions.enabled) {
-                            JunctionSelector.annotateRoutes(
-                                analysisRoutes,
-                                analyses.mapValues { it.value.signals },
-                                junctionOptions,
-                            ) { approach, arrival ->
-                                signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
-                            } ?: signalRanked
-                        } else analysisRoutes
-                        CrossTrafficSelector.rank(
-                            crossCandidates,
-                            analyses.mapValues { it.value.crossTraffic },
-                            crossTrafficOptions,
-                            signalRanked,
-                            preferences,
-                        )
-                    } else signalRanked
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    val reason = (failure as? JunctionDataUnavailable)?.reason ?: "OpenStreetMap junction data was unavailable"
-                    val eligible = if (junctionOptions.enabled) {
-                        JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
-                    } else standard
-                    val signalFallback = if (junctionOptions.enabled && crossTrafficOptions.enabled) {
-                        val signalEligible = JunctionSelector.eligibleRoutes(routesForScoring, junctionOptions, preferences)
-                        try {
-                            val signalAnalyses = junctionRepository.analyse(signalEligible)
-                            JunctionSelector.rank(routesForScoring, signalAnalyses, junctionOptions, standard, preferences) { approach, arrival ->
-                                signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
-                            }
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            null
-                        }
-                    } else null
-                    val fallbackRoutes = signalFallback ?: eligible.let { available ->
-                        val standardWithinLimit = available.firstOrNull { it.points == standard.firstOrNull()?.points }
-                            ?: available.firstOrNull()
-                        if (standardWithinLimit == null) standard else
-                            listOf(standardWithinLimit) + available.filter { it.id != standardWithinLimit.id }
-                    }
-                    fallbackRoutes.map { route ->
-                        route.copy(selectionReason = if (crossTrafficOptions.enabled) {
-                            "Cross-traffic analysis unavailable because $reason; using the standard route preferences."
-                        } else {
-                            "Signal analysis unavailable because $reason; showing Valhalla's route estimate."
-                        })
-                    }
-                }
-                val bundle = candidates.copy(routes = selectedRoutes)
                 if (requestId != routeRequestId) return@launch
-                mutableRoutes.value = bundle
                 previewJunctionSettings = junctionOptions
                 previewCrossTrafficSettings = crossTrafficOptions
+                val checkJunctions = junctionOptions.enabled || crossTrafficOptions.enabled
+                if (planningPreview) {
+                    mutableRoutes.value = candidates.copy(routes = standard)
+                    mutableRouteIndex.value = 0
+                    mutableRouteTrafficState.value = trafficState
+                    mutableJunctionPreview.value = JunctionPreviewStatus(checking = checkJunctions)
+                    mutableRouting.value = false
+                }
+                val recommendation = try {
+                    junctionPlanner.recommend(
+                        routesForScoring, standard, junctionOptions, crossTrafficOptions, preferences,
+                        allowOnline = planningPreview,
+                    ) { approach, arrival ->
+                        signalWaitStore.expectedWait(approach, arrival, junctionOptions.defaultWaitSeconds)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    JunctionRouteRecommendation(standard, notice = "Junction preferences could not be checked.")
+                }
+                if (requestId != routeRequestId) return@launch
+                val chosenId = chosenPreviewRouteId.takeIf { planningPreview }
+                val selectedRoutes = reconcileRoutePreview(standard, recommendation.routes, chosenId)
+                val bundle = candidates.copy(routes = selectedRoutes)
+                mutableRoutes.value = bundle
                 mutableRouteTrafficState.value = trafficState
-                mutableRouteIndex.value = 0
+                mutableRouteIndex.value = selectedRoutes.indexOfFirst { it.id == chosenId }.coerceAtLeast(0)
+                mutableJunctionPreview.value = JunctionPreviewStatus(
+                    notice = recommendation.notice, snapshotDate = recommendation.bundledDate,
+                )
+                if (planningPreview && recommendation.trafficRoadways.isNotEmpty()) {
+                    surveyRefreshJob = viewModelScope.launch {
+                        junctionRepository.refreshHistoricalTraffic(recommendation.trafficRoadways)
+                    }
+                }
                 if (mutableNavigationMode.value == NavigationMode.GPS) {
                     startGpsProgress(bundle.routes[0])
                     location.value?.let { fix ->
@@ -501,6 +460,25 @@ class AppViewModel(context: Context) : ViewModel() {
         }
     }
 
+    private fun cancelRoutePlanning() {
+        routingJob?.cancel()
+        surveyRefreshJob?.cancel()
+        routeRequestId++
+        chosenPreviewRouteId = null
+        mutableRouting.value = false
+        mutableJunctionPreview.value = JunctionPreviewStatus()
+    }
+
+    private fun finishPreviewForGuidance() {
+        surveyRefreshJob?.cancel()
+        if (mutableJunctionPreview.value.checking) {
+            cancelRoutePlanning()
+            mutableJunctionPreview.value = JunctionPreviewStatus(
+                notice = "Guidance started before the junction check finished.",
+            )
+        }
+    }
+
     fun startGpsNavigation(): Boolean {
         if (mutableManualOrigin.value != null) {
             mutableRouteError.value = "Clear the manual starting point to use GPS navigation."
@@ -511,6 +489,7 @@ class AppViewModel(context: Context) : ViewModel() {
             mutableRouteError.value = "Waiting for device location."
             return false
         }
+        finishPreviewForGuidance()
         stopNavigation()
         startGpsProgress(route)
         mutableNavigationMode.value = NavigationMode.GPS
@@ -530,6 +509,7 @@ class AppViewModel(context: Context) : ViewModel() {
 
     fun startSimulation(speedMetresPerSecond: Float) {
         val route = selectedRoute() ?: return
+        finishPreviewForGuidance()
         stopNavigation()
         val simulationTracker = RouteProgressTracker(route)
         tracker = simulationTracker

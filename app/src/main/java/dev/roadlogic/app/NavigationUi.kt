@@ -66,6 +66,7 @@ fun RoutePanel(
     val bundle by model.routes.collectAsStateWithLifecycle()
     val selectedIndex by model.routeIndex.collectAsStateWithLifecycle()
     val routing by model.routing.collectAsStateWithLifecycle()
+    val junctionPreview by model.junctionPreview.collectAsStateWithLifecycle()
     val error by model.routeError.collectAsStateWithLifecycle()
     val navigationMode by model.navigationMode.collectAsStateWithLifecycle()
     val progress by model.navigationProgress.collectAsStateWithLifecycle()
@@ -114,6 +115,8 @@ fun RoutePanel(
     }
 
     Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
+    if (junctionPreview.checking) Text("Checking junctions…", style = MaterialTheme.typography.bodySmall)
+    junctionPreview.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (route.selectionReason.isNotBlank()) {
         Text(route.selectionReason, style = MaterialTheme.typography.bodySmall)
     }
@@ -151,6 +154,9 @@ fun RoutePanel(
             else "No recent DfT survey matched this route; busy-road crossing waits use road-class and local-time estimates.",
             style = MaterialTheme.typography.labelSmall,
         )
+    }
+    if (route.signalDelay != null || route.crossTraffic?.dataAvailable == true) {
+        junctionPreview.snapshotDate?.let { Text("UK junction data · $it", style = MaterialTheme.typography.labelSmall) }
     }
     if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
     if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {

@@ -1,5 +1,11 @@
 # Testing
 
+## UK route junction snapshot (0.1.10)
+
+The national Geofabrik input matched the publisher's checksum. The 27 November 2026 output contains 1,757,415 indexed nodes across 719 tiles. All tile hashes, schema versions and SQLite integrity checks passed. The output had no incomplete anchors. The compressed SQLite assets occupy 300,088,373 bytes. The importer produced identical output on repeated runs of a small PBF fixture and preserved direction tags and connected way IDs.
+
+Desktop replays of recorded Valhalla geometries used the snapshot graph for Birmingham, Cardiff, Belfast and Glasgow to Edinburgh. The Birmingham replay changed the recommendation after examining three candidates. Android tests exercise the actual SQLite reader with a fresh cache and an Overpass client configured to return HTTP 502, plus the four-nation coverage checks, missing and corrupt files, rate limits and reuse of saved junction data.
+
 Run unit tests and build the debug APK with:
 
 ```sh

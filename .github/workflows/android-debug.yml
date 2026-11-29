@@ -30,7 +30,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android signal pipeline regression tests
+      - name: Android regression tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -42,7 +42,21 @@ jobs:
         run: |
           test -s app/build/outputs/apk/debug/app-debug.apk
           python3 - <<'PYTEST'
-          import glob, xml.etree.ElementTree as ET
+          import glob, json, xml.etree.ElementTree as ET, zipfile
+          from pathlib import Path
+          apk = Path('app/build/outputs/apk/debug/app-debug.apk')
+          with zipfile.ZipFile(apk) as archive:
+              prefix = 'assets/uk-junctions/'
+              manifest = json.loads(archive.read(prefix + 'manifest.json'))
+              assert manifest['tiles'] and manifest['junctionNodes'] > 0
+              assert archive.read(prefix + 'NOTICE.txt')
+              sizes = [archive.getinfo(prefix + tile + '.sqlite.gzip').file_size for tile in manifest['tiles']]
+              assert all(size > 0 for size in sizes)
+              for tile in manifest['tiles']:
+                  with archive.open(prefix + tile + '.sqlite.gzip') as payload:
+                      assert payload.read(2) == bytes([0x1f, 0x8b]), tile
+              print(f"UK junction snapshot {manifest['snapshot']}, {len(sizes)} tiles, {sum(sizes)} bytes")
+          print(f"Debug APK {apk.stat().st_size} bytes")
           for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
               roots = [ET.parse(p).getroot() for p in glob.glob(pattern, recursive=True)]
               print(label, {k: sum(int(r.get(k, 0)) for r in roots) for k in ['tests', 'failures', 'errors', 'skipped']})
@@ -60,3 +74,4 @@ jobs:
         with:
           name: roadlogic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

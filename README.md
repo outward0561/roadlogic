@@ -39,3 +39,7 @@ Version 0.1.1 loads mapped traffic-signal locations across a bounded visible are
 Recently loaded signal locations are saved in private app storage and restored after a restart, then refreshed from OSM when needed. Saved signal locations expire after 30 days.
 
 Startup restoration of saved signal markers is included in app version 0.1.2.
+
+## UK route junction data
+
+Version 0.1.10 includes UK junction geometry for traffic-light and busy-road crossing estimates. The app can compare covered routes during an Overpass outage on the first install. Valhalla supplies the route candidates online. See [the junction data pack and refresh instructions](tools/UK_JUNCTIONS.md).

@@ -212,9 +212,7 @@ object CrossTrafficSelector {
     ): List<RoutePlan> {
         if (routes.isEmpty()) return routes
         if (!settings.enabled) return standard
-        if (routes.any { analyses[it.id]?.dataAvailable != true }) {
-            return routes.map { it.copy(selectionReason = "Cross-traffic road matching was incomplete; keeping the existing route preference.") }
-        }
+        if (routes.any { analyses[it.id]?.dataAvailable != true }) return standard
 
         val annotated = routes.map { route -> route.copy(crossTraffic = analyses.getValue(route.id)) }
         val valid = annotated.filter { it.durationSeconds.isFinite() && it.durationSeconds > 0.0 && !it.hasConfirmedClosure }

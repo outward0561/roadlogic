@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import com.google.gson.JsonParser
 import com.google.gson.JsonParseException
+import dev.roadlogic.app.BuildConfig
 import dev.roadlogic.app.routing.RoutePlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlin.math.floor
 
-class OsmJunctionRepository(context: Context) {
+internal class OsmJunctionRepository(
+    context: Context,
+    routeClient: OkHttpClient = client,
+    private val bundledJunctions: BundledJunctionData = BundledJunctionData(context),
+) {
     private val mapSignals = OsmViewportSignalLoader(context)
     val signals = mapSignals.signals
     val loading = mapSignals.loading
@@ -29,7 +34,7 @@ class OsmJunctionRepository(context: Context) {
     val coverage = mapSignals.coverage
     private val cache = File(context.filesDir, "junction-cache").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("junctions", Context.MODE_PRIVATE)
-    private val http = OsmSignalHttpClient(client, System::currentTimeMillis)
+    private val http = OsmSignalHttpClient(routeClient, System::currentTimeMillis)
     private val analysisMutex = Mutex()
     private val historicalTraffic = DftHistoricalTrafficRepository(context)
 
@@ -37,16 +42,67 @@ class OsmJunctionRepository(context: Context) {
 
     suspend fun loadVisibleSignals(visible: OsmMapBounds) = mapSignals.load(visible)
 
-    suspend fun analyse(routes: List<RoutePlan>): Map<String, JunctionAnalysis> =
-        analyseRoutes(routes, includeCrossTraffic = false).mapValues { it.value.signals }
-
     suspend fun analyseRoutes(
         routes: List<RoutePlan>,
         includeCrossTraffic: Boolean,
         atMillis: Long = System.currentTimeMillis(),
         volumeProvider: CrossTrafficVolumeProvider? = null,
-    ): Map<String, RouteJunctionAnalysis> = withContext(Dispatchers.IO) {
+        allowOnline: Boolean = true,
+    ): RouteJunctionResult = withContext(Dispatchers.IO) {
         require(routes.isNotEmpty())
+        val corridor = OsmRouteQuery.corridorBounds(routes)
+        var bundledFailure: JunctionDataUnavailable? = null
+        val bundled = try {
+            analysisMutex.withLock { bundledJunctions.load(routes, corridor, includeCrossTraffic) }
+        } catch (unavailable: JunctionDataUnavailable) {
+            bundledFailure = unavailable
+            null
+        }
+        val dataset = bundled?.graph ?: try {
+            analysisMutex.withLock { loadOnlineDataset(routes, corridor, includeCrossTraffic, allowOnline) }
+        } catch (failure: JunctionDataUnavailable) {
+            throw bundledFailure ?: failure
+        }
+        val roads = if (includeCrossTraffic && volumeProvider == null) dataset.trafficRoadways() else emptyList()
+        val resolvedVolumeProvider = volumeProvider ?: if (roads.isEmpty()) null else try {
+            historicalTraffic.providerFor(roads, allowNetwork = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val assessments = withContext(Dispatchers.Default) {
+            val scoringContext = currentCoroutineContext()
+            val checkActive = { scoringContext.ensureActive() }
+            routes.associate { route ->
+                checkActive()
+                route.id to RouteJunctionAnalysis(
+                    signals = dataset.analyse(route, checkActive),
+                    crossTraffic = if (includeCrossTraffic) dataset.analyseCrossTraffic(route, atMillis, resolvedVolumeProvider, checkActive)
+                        else CrossTrafficRouteAnalysis(emptyList(), dataAvailable = false),
+                )
+            }
+        }
+        RouteJunctionResult(assessments, bundled?.date, roads)
+    }
+
+    suspend fun refreshHistoricalTraffic(roads: List<TrafficRoadway>) {
+        if (roads.isEmpty()) return
+        try {
+            withTimeoutOrNull(DFT_LOOKUP_BUDGET_MS) { historicalTraffic.providerFor(roads, allowNetwork = true) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed survey refresh never delays route planning.
+        }
+    }
+
+    private suspend fun loadOnlineDataset(
+        routes: List<RoutePlan>,
+        corridor: List<OsmRouteQuery.Bounds>,
+        includeCrossTraffic: Boolean,
+        allowOnline: Boolean,
+    ): OsmRouteJunctions {
         val points = routes.flatMap { it.points }
         val bounds = OsmMapBounds(
             south = (floor(points.minOf { it.latitude } * 100) / 100 - 0.01).coerceAtLeast(-90.0),
@@ -60,43 +116,26 @@ class OsmJunctionRepository(context: Context) {
             throw JunctionDataUnavailable("the route spans too large an area")
         }
         val endpoint = prefs.getString("endpoint", null) ?: bounds.defaultOverpassEndpoint()
-        val corridorBoxes = OsmRouteQuery.corridorBounds(routes)
-        if (corridorBoxes.isEmpty() || corridorBoxes.size > MAX_CORRIDOR_BOXES) {
+        if (corridor.isEmpty() || corridor.size > MAX_CORRIDOR_BOXES) {
             throw JunctionDataUnavailable("the route geometry could not be bounded for an OSM query")
         }
-        val queryKey = corridorBoxes.joinToString(";") { it.overpassBox() }
-        val dataset = analysisMutex.withLock { loadDataset(endpoint, corridorBoxes, queryKey, includeCrossTraffic) }
-        val resolvedVolumeProvider = if (!includeCrossTraffic || volumeProvider != null) volumeProvider else try {
-            withTimeoutOrNull(DFT_LOOKUP_BUDGET_MS) { historicalTraffic.providerFor(dataset.trafficRoadways()) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // The OSM route data is sufficient for baseline routing. DfT is an optional signal
-            // for the cross-traffic model and must never block navigation when unavailable.
-            null
-        }
-        routes.associate { route ->
-            currentCoroutineContext().ensureActive()
-            route.id to RouteJunctionAnalysis(
-                signals = dataset.analyse(route),
-                crossTraffic = if (includeCrossTraffic) dataset.analyseCrossTraffic(route, atMillis, resolvedVolumeProvider)
-                    else CrossTrafficRouteAnalysis(emptyList(), dataAvailable = false),
-            )
-        }
+        return loadDataset(endpoint, corridor, includeCrossTraffic, allowOnline)
     }
 
     private suspend fun loadDataset(
         endpoint: String,
         corridorBoxes: List<OsmRouteQuery.Bounds>,
-        queryKey: String,
         includeCrossTraffic: Boolean,
+        allowOnline: Boolean,
     ): OsmRouteJunctions {
+        val queryKey = corridorBoxes.joinToString(";") { it.overpassBox() }
         val version = if (includeCrossTraffic) "v4-cross-corridor" else "v4-corridor"
         val file = File(cache, "route-junctions-$version-${queryKey.hashCode()}-${endpoint.hashCode()}.json")
         val age = System.currentTimeMillis() - file.lastModified()
         val cached = if (file.isFile && age < OsmSignalLoader.MAX_CACHE_MS && file.length() <= MAX_ROUTE_BYTES) {
             runCatching { parse(AtomicFile(file).openRead().use { it.readBytes() }) }.getOrNull()
         } else null
+        if (!allowOnline) return cached ?: throw JunctionDataUnavailable("no saved junction data covers this route")
         if (cached != null && age < OsmSignalLoader.FRESH_MS) return cached
         val now = System.currentTimeMillis()
         // Use a new key so upgrades do not inherit the old blanket 60-second local cooldown.
@@ -117,7 +156,7 @@ class OsmJunctionRepository(context: Context) {
                 val request = OsmRouteQuery.buildRequest(
                     queryEndpoint,
                     query,
-                    "RoadLogic/0.1.9 (https://github.com/outward0561/roadlogic)",
+                    "RoadLogic/${BuildConfig.VERSION_NAME} (https://github.com/outward0561/roadlogic)",
                 )
                 // Space requests by start time. A slow or timed-out query has already occupied
                 // the service for longer than this interval and must not block the signal-only
@@ -190,9 +229,15 @@ class OsmJunctionRepository(context: Context) {
 
 }
 
-data class RouteJunctionAnalysis(
+internal data class RouteJunctionAnalysis(
     val signals: JunctionAnalysis,
     val crossTraffic: CrossTrafficRouteAnalysis,
 )
 
-internal class JunctionDataUnavailable(val reason: String) : Exception(reason)
+internal data class RouteJunctionResult(
+    val assessments: Map<String, RouteJunctionAnalysis>,
+    val bundledDate: String?,
+    val trafficRoadways: List<TrafficRoadway>,
+)
+
+internal class JunctionDataUnavailable(val reason: String, cause: Throwable? = null) : Exception(reason, cause)

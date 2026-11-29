@@ -3,6 +3,7 @@ package dev.roadlogic.app.junctions
 import android.content.Context
 import android.util.AtomicFile
 import com.google.gson.JsonParser
+import dev.roadlogic.app.BuildConfig
 import dev.roadlogic.app.Coordinates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -269,19 +270,26 @@ class DftHistoricalTrafficRepository(context: Context) {
     private val cacheDir = File(context.filesDir, "dft-traffic").apply { mkdirs() }
     private val indexMutex = Mutex()
     private val httpMutex = Semaphore(2)
-    private var countPointIndex: List<DftCountPoint>? = null
+    private data class CountPointIndex(val points: List<DftCountPoint>, val loadedAtMillis: Long)
+    @Volatile private var countPointIndex: CountPointIndex? = null
     private val indexFile = File(cacheDir, "count-points.zip")
-    private val http = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
+    private val http = OsmSignalHttpClient(
+        OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build(), System::currentTimeMillis,
+    )
 
-    internal suspend fun providerFor(roads: List<TrafficRoadway>): CrossTrafficVolumeProvider = withContext(Dispatchers.IO) {
-        val points = loadCountPointIndex()
-        if (points.isEmpty() || roads.isEmpty()) return@withContext CrossTrafficVolumeProvider { _, _ -> null }
-        val matches = DftCountPointMatcher.match(roads, points)
-        if (matches.isEmpty()) return@withContext CrossTrafficVolumeProvider { _, _ -> null }
-        val snapshots = coroutineScope {
-            matches.map { it.countPoint }.distinctBy { it.id }.map { point ->
-                point.id to async(Dispatchers.IO) { loadRawCounts(point.id) }
-            }.map { (id, deferred) -> id to deferred.await() }.toMap()
+    internal suspend fun providerFor(
+        roads: List<TrafficRoadway>,
+        allowNetwork: Boolean,
+    ): CrossTrafficVolumeProvider = withContext(Dispatchers.IO) {
+        if (roads.isEmpty()) return@withContext CrossTrafficVolumeProvider { _, _ -> null }
+        val matches = DftCountPointMatcher.match(roads, loadCountPointIndex(allowNetwork))
+        val ids = matches.map { it.countPoint.id }.distinct()
+        val snapshots = if (allowNetwork) {
+            coroutineScope {
+                ids.associateWith { id -> async { loadRawCounts(id) } }.mapValues { it.value.await() }
+            }
+        } else {
+            ids.associateWith { id -> readRawCounts(File(cacheDir, "raw-counts-$id.json")).orEmpty() }
         }
         val matchingByWay = matches.associateBy { it.wayId }
         CrossTrafficVolumeProvider { wayId, atMillis ->
@@ -290,29 +298,47 @@ class DftHistoricalTrafficRepository(context: Context) {
         }
     }
 
-    private suspend fun loadCountPointIndex(): List<DftCountPoint> = indexMutex.withLock {
-        countPointIndex?.let { return it }
-        val cachedAge = System.currentTimeMillis() - indexFile.lastModified()
-        val bytes = if (indexFile.isFile && indexFile.length() in 1..MAX_INDEX_BYTES && cachedAge < INDEX_REFRESH_MS) {
-            AtomicFile(indexFile).openRead().use { it.readBytes() }
-        } else try {
-            val downloaded = download(COUNT_POINTS_URL, MAX_INDEX_BYTES)
-            writeAtomic(indexFile, downloaded)
-            downloaded
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (indexFile.isFile && indexFile.length() in 1..MAX_INDEX_BYTES) AtomicFile(indexFile).openRead().use { it.readBytes() }
-            else throw failure
+    private suspend fun loadCountPointIndex(allowNetwork: Boolean): List<DftCountPoint> {
+        if (!allowNetwork) {
+            countPointIndex?.let { return it.points }
+            if (!indexMutex.tryLock()) return emptyList()
+            try {
+                return cachedIndex()?.points.orEmpty()
+            } finally {
+                indexMutex.unlock()
+            }
         }
-        DftDataParser.countPoints(bytes).also { countPointIndex = it }
+        return indexMutex.withLock {
+            val cached = cachedIndex()
+            if (cached != null && System.currentTimeMillis() - cached.loadedAtMillis < INDEX_REFRESH_MS) {
+                return@withLock cached.points
+            }
+            try {
+                val downloaded = download(COUNT_POINTS_URL, MAX_INDEX_BYTES)
+                val parsed = DftDataParser.countPoints(downloaded)
+                writeAtomic(indexFile, downloaded)
+                countPointIndex = CountPointIndex(parsed, indexFile.lastModified())
+                parsed
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                cached?.points.orEmpty()
+            }
+        }
+    }
+
+    private fun cachedIndex(): CountPointIndex? {
+        countPointIndex?.let { return it }
+        if (!indexFile.isFile || indexFile.length() !in 1..MAX_INDEX_BYTES) return null
+        return runCatching {
+            CountPointIndex(DftDataParser.countPoints(indexFile.readBytes()), indexFile.lastModified())
+        }.getOrNull()?.also { countPointIndex = it }
     }
 
     private suspend fun loadRawCounts(countPointId: Long): List<DftRawCount> {
         val file = File(cacheDir, "raw-counts-$countPointId.json")
-        val cacheAge = System.currentTimeMillis() - file.lastModified()
-        if (file.isFile && file.length() in 1..MAX_RAW_BYTES && cacheAge < RAW_REFRESH_MS) {
-            return DftDataParser.rawCounts(AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+        if (System.currentTimeMillis() - file.lastModified() < RAW_REFRESH_MS) {
+            readRawCounts(file)?.let { return it }
         }
         return try {
             httpMutex.withPermit {
@@ -327,34 +353,23 @@ class DftHistoricalTrafficRepository(context: Context) {
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
-            if (file.isFile && file.length() in 1..MAX_RAW_BYTES) {
-                runCatching { DftDataParser.rawCounts(AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) }) }.getOrDefault(emptyList())
-            } else emptyList()
+        } catch (_: Exception) {
+            readRawCounts(file).orEmpty()
         }
     }
 
-    private suspend fun download(url: String, maximumBytes: Long): ByteArray = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).header("User-Agent", "RoadLogic/0.1.6 (https://github.com/outward0561/roadlogic)").build()
-        http.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "DfT request returned HTTP ${response.code}" }
-            val body = response.body ?: error("DfT response had no body")
-            require(body.contentLength() in -1..maximumBytes) { "DfT response exceeded the size limit" }
-            body.byteStream().use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8 * 1024)
-                var total = 0L
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    require(total <= maximumBytes) { "DfT response exceeded the size limit" }
-                    output.write(buffer, 0, count)
-                }
-                output.toByteArray()
-            }
-        }
+    private fun readRawCounts(file: File): List<DftRawCount>? {
+        if (!file.isFile || file.length() !in 1..MAX_RAW_BYTES) return null
+        return runCatching { DftDataParser.rawCounts(file.readText()) }.getOrNull()
     }
+
+    private suspend fun download(url: String, maximumBytes: Long): ByteArray =
+        http.download(
+            Request.Builder().url(url)
+                .header("User-Agent", "RoadLogic/${BuildConfig.VERSION_NAME} (https://github.com/outward0561/roadlogic)")
+                .build(),
+            maximumBytes,
+        )
 
     private fun writeAtomic(file: File, bytes: ByteArray) {
         val atomic = AtomicFile(file)

@@ -1,0 +1,6 @@
+© OpenStreetMap contributors
+Open Database Licence 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+Attribution: https://www.openstreetmap.org/copyright
+Source: https://download.geofabrik.de/europe/united-kingdom/united-kingdom-261127.osm.pbf
+OSM snapshot: 2026-11-27T21:21:21Z
+The SQLite files in this directory contain the machine-readable junction dataset.
