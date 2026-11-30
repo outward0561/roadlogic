@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15 — Check both ways out and filter route choices
+
+- Check the opposite departure from the mapped start when ordinary routes head the same way. Validate the returned start and heading before comparing it.
+- Offer only routes with the fewest checked difficult crossings found within the configured detour limit. Keep a single fallback when the crossing comparison is unavailable.
+- Show the first driving instruction in the route preview.
+- Replay both exits from Hadfield Way with the bundled junction and speed data.
+
 ## 0.1.14 — Find detours around difficult right turns
 
 - Recognise two-lane connecting roads such as Cooks Lane by their mapped approaches, road class and lanes. Quiet hours reduce the estimated wait.

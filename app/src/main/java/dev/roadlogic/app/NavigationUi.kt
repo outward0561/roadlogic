@@ -119,6 +119,11 @@ fun RoutePanel(
     }
 
     Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
+    if (navigationMode == NavigationMode.NONE) {
+        route.maneuvers.firstOrNull()?.takeIf { it.type in 1..3 }?.let {
+            Text(it.instruction, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
     if (route.roadSpeedEstimate == null) {
         Text("UK road-speed data does not cover this route; Valhalla timing is used.", style = MaterialTheme.typography.bodySmall)
     }
@@ -194,7 +199,7 @@ fun RoutePanel(
         junctionPreview.snapshotDate?.let { Text("UK junction data · $it", style = MaterialTheme.typography.labelSmall) }
     }
     if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
-    if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE) {
+    if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE && !routing && !junctionPreview.checkingCrossings) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             bundle!!.routes.forEachIndexed { index, alternative ->
                 FilterChip(

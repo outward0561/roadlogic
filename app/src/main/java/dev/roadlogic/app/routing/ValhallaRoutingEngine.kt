@@ -76,16 +76,28 @@ class ValhallaRoutingEngine(
         profile: RouteProfile,
         alternatives: Int,
         preferences: RoutingPreferences,
-        through: List<RouteThroughPoint> = emptyList(),
+        hint: RouteSearchHint? = null,
     ): RouteBundle {
         val locations = JsonArray().apply {
-            add(JsonObject().apply { addProperty("lat", origin.latitude); addProperty("lon", origin.longitude) })
-            through.forEach { hint ->
+            val departure = (hint as? RouteSearchHint.Departure)?.direction
+            val start = departure?.point ?: origin
+            add(JsonObject().apply {
+                addProperty("lat", start.latitude)
+                addProperty("lon", start.longitude)
+                if (departure != null) {
+                    addProperty("heading", departure.headingDegrees)
+                    addProperty("heading_tolerance", RouteDeparture.HEADING_TOLERANCE)
+                    addProperty("radius", 5)
+                    addProperty("search_cutoff", 12)
+                    addProperty("node_snap_tolerance", 0)
+                }
+            })
+            (hint as? RouteSearchHint.Through)?.points.orEmpty().forEach { through ->
                 add(JsonObject().apply {
-                    addProperty("lat", hint.coordinates.latitude)
-                    addProperty("lon", hint.coordinates.longitude)
+                    addProperty("lat", through.coordinates.latitude)
+                    addProperty("lon", through.coordinates.longitude)
                     addProperty("type", "through")
-                    addProperty("heading", hint.headingDegrees)
+                    addProperty("heading", through.headingDegrees)
                     addProperty("heading_tolerance", 35)
                     addProperty("radius", 10)
                     addProperty("search_cutoff", 25)
@@ -127,15 +139,19 @@ class ValhallaRoutingEngine(
         return parsed.copy(routes = parsed.routes.map { it.copy(usesStockValhallaSpeeds = staticSignalBaseline) })
     }
 
-    internal suspend fun calculateThrough(
+    internal suspend fun calculateAlternative(
         origin: Coordinates,
         destination: Coordinates,
-        through: List<RouteThroughPoint>,
         profile: RouteProfile,
         preferences: RoutingPreferences,
-    ): RoutePlan = withContext(Dispatchers.IO) {
-        require(through.isNotEmpty())
-        requestRoute(origin, destination, profile, 0, preferences, through).routes.first()
+        hint: RouteSearchHint,
+    ): RoutePlan? = withContext(Dispatchers.IO) {
+        try {
+            requestRoute(origin, destination, profile, 0, preferences, hint).routes.first()
+        } catch (failure: RouteHttpFailure) {
+            // A start heading or through point may have no driveable path.
+            if (failure.code == 400) null else throw failure
+        }
     }
 
     private suspend fun routePayload(request: Request): String = suspendCancellableCoroutine { continuation ->
@@ -145,7 +161,7 @@ class ValhallaRoutingEngine(
             override fun onResponse(call: Call, response: Response) {
                 val payload = runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw IOException("Routing server error ${it.code}")
+                        if (!it.isSuccessful) throw RouteHttpFailure(it.code)
                         it.body?.string() ?: throw IOException("Routing server returned an empty response")
                     }
                 }
@@ -157,6 +173,8 @@ class ValhallaRoutingEngine(
             }
         })
     }
+
+    private class RouteHttpFailure(val code: Int) : IOException("Routing server error $code")
 
     private data class CostingProfile(val costing: String, val options: JsonObject)
 

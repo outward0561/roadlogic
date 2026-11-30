@@ -68,17 +68,18 @@ class BundledJunctionAndroidTest {
         assertNotNull(result.bundledDate)
         assertTrue(result.routes.any { (it.signalDelay?.junctionCount ?: 0) > 0 })
         assertTrue(result.routes.all { it.crossTraffic?.dataAvailable == true })
-        val reference = result.routes.first { it.crossTraffic?.detourFromStandardSeconds == 0.0 }
-        assertTrue(result.routes.first().crossTraffic!!.junctionCount <= reference.crossTraffic!!.junctionCount)
+        val bestCount = result.routes.first().crossTraffic!!.junctionCount
+        assertTrue(result.routes.all { it.crossTraffic!!.junctionCount == bestCount })
         assertTrue(result.routes.all { it.crossTraffic!!.detourFromStandardSeconds!! <= 360.000001 })
     }
 
-    @Test fun fordbridgeDetourAvoidsTheTwoRightTurnsSharedByTheNormalCandidates() = runBlocking {
+    @Test fun fordbridgeChecksBothDeparturesAndOffersOnlyRoutesThatAvoidTheCrossings() = runBlocking {
         val origin = Coordinates(52.487004, -1.745348) // Hadfield Way at Anstey Croft
         val destination = Coordinates(52.27947, -1.58485) // Warwick Castle
-        val departure = Instant.parse("2026-11-29T23:20:00Z").toEpochMilli()
+        val departure = Instant.parse("2026-11-30T00:01:00Z").toEpochMilli()
         val standardResponse = recordedResponse("fordbridge-standard")
         val detourResponse = recordedResponse("fordbridge-through")
+        val oppositeResponse = recordedResponse("fordbridge-opposite")
         val requestBodies = CopyOnWriteArrayList<JsonObject>()
         val router = ValhallaRoutingEngine(
             "https://valhalla1.openstreetmap.de",
@@ -87,7 +88,12 @@ class BundledJunctionAndroidTest {
                 val payload = Buffer().apply { request.body!!.writeTo(this) }.readUtf8()
                 val body = JsonParser.parseString(payload).asJsonObject
                 requestBodies += body
-                val response = if (body.getAsJsonArray("locations").size() == 2) standardResponse else detourResponse
+                val locations = body.getAsJsonArray("locations")
+                val response = when {
+                    locations[0].asJsonObject.has("heading") -> oppositeResponse
+                    locations.size() > 2 -> detourResponse
+                    else -> standardResponse
+                }
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
                     .body(response.toResponseBody()).build()
             }.build(),
@@ -108,20 +114,32 @@ class BundledJunctionAndroidTest {
         val result = JunctionRoutePlanner(junctions).recommend(
             candidates, standard, JunctionSettings(), CrossTrafficSettings(), preferences,
             allowOnline = true, departureMillis = departure,
-            findDetour = { current, through ->
-                speedData.estimateRoutes(listOf(router.calculateThrough(origin, destination, through, current.profile, preferences))).single()
+            exploreOppositeDeparture = true,
+            findAlternative = { current, hint ->
+                val route = router.calculateAlternative(origin, destination, current.profile, preferences, hint)
+                route?.let { speedData.estimateRoutes(listOf(it)).single() }
             },
         )
-        val chosen = result.routes.first()
-        assertTrue(chosen.id !in candidates.map { it.id })
-        assertNotNull(chosen.roadSpeedEstimate)
-        assertEquals(0, chosen.crossTraffic?.junctionCount)
-        assertTrue(chosen.crossTraffic!!.detourFromStandardSeconds!! in 0.0..360.0)
-        assertEquals(15, chosen.maneuvers[1].type)
-        assertTrue(chosen.maneuvers[1].streetNames.contains("Cooks Lane"))
-        assertTrue(chosen.maneuvers.any { it.isRoundabout })
+        assertEquals(2, result.routes.size)
+        for (route in result.routes) {
+            assertTrue(route.id !in candidates.map { it.id })
+            assertNotNull(route.roadSpeedEstimate)
+            assertEquals(0, route.crossTraffic?.junctionCount)
+            assertTrue(route.crossTraffic!!.detourFromStandardSeconds!! <= 360.0)
+            assertTrue(route.maneuvers.any { it.isRoundabout })
+        }
+        val northbound = result.routes.single { it.maneuvers.first().instruction == "Drive northeast on Hadfield Way." }
+        assertEquals(15, northbound.maneuvers[1].type)
+        assertTrue(northbound.maneuvers[1].streetNames.contains("Cooks Lane"))
+        assertTrue(result.routes.any { it.maneuvers.first().instruction == "Drive south on Hadfield Way." })
         assertEquals(0, calls.get())
-        assertEquals(2, requestBodies.size)
+        assertEquals(3, requestBodies.size)
+        val reverseLocations = requestBodies[1].getAsJsonArray("locations")
+        assertEquals(2, reverseLocations.size())
+        val reverseStart = reverseLocations[0].asJsonObject
+        assertEquals(203, reverseStart["heading"].asInt)
+        assertEquals(origin.latitude, reverseStart["lat"].asDouble, 0.000001)
+        assertEquals(origin.longitude, reverseStart["lon"].asDouble, 0.000001)
         val detourRequest = requestBodies.last()
         val exit = detourRequest.getAsJsonArray("locations")[1].asJsonObject
         assertEquals("through", exit["type"].asString)
@@ -212,7 +230,8 @@ class BundledJunctionAndroidTest {
         val result = JunctionRoutePlanner(repository(http = 502, pack = pack)).recommend(
             listOf(route), listOf(route), JunctionSettings(enabled = false), CrossTrafficSettings(enabled = false),
             preferences, allowOnline = true,
-            findDetour = { _, _ -> throw AssertionError("Requested a detour with crossing avoidance off") },
+            exploreOppositeDeparture = true,
+            findAlternative = { _, _ -> throw AssertionError("Requested an alternative with crossing avoidance off") },
         )
         assertEquals(listOf(route), result.routes)
         assertFalse(result.routes.any { it.crossTraffic != null || it.signalDelay != null })

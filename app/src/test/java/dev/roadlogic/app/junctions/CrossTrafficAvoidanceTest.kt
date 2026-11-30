@@ -276,27 +276,26 @@ class CrossTrafficAvoidanceTest {
         assertTrue(ranked.first().selectionReason.contains("unsignalised roundabout"))
     }
 
-    @Test fun incompleteAlternativeDoesNotDisableVerifiedAvoidanceOrLookRiskFree() {
+    @Test fun everyOfferedAlternativeHasTheFewestVerifiedCrossings() {
         val baseline = route("base", listOf(south, centre, east), 1_000.0)
         val safe = route("safe", listOf(west, north, east), 1_020.0)
+        val otherSafe = route("other-safe", listOf(west, south, north), 1_025.0)
         val incomplete = route("unknown", listOf(west, south, east), 1_030.0)
         val unknownPartialData = analysis(1, expected = 90.0, additional = 82.5).copy(dataAvailable = false)
         val ranked = CrossTrafficSelector.rank(
-            routes = listOf(baseline, safe, incomplete),
+            routes = listOf(baseline, safe, otherSafe, incomplete),
             analyses = mapOf(
                 baseline.id to analysis(1, expected = 60.0, additional = 52.5),
                 safe.id to analysis(0, expected = 0.0, additional = 0.0),
+                otherSafe.id to analysis(0, expected = 0.0, additional = 0.0),
                 incomplete.id to unknownPartialData,
             ),
             settings = CrossTrafficSettings(),
             standard = listOf(baseline),
         )
 
-        assertEquals("safe", ranked.first().id)
-        val unknown = ranked.single { it.id == "unknown" }
-        assertFalse(unknown.crossTraffic!!.dataAvailable)
-        assertEquals(0, unknown.crossTraffic!!.junctionCount)
-        assertTrue(unknown.selectionReason.contains("not used for automatic selection"))
+        assertEquals(listOf("safe", "other-safe"), ranked.map { it.id })
+        assertTrue(ranked.all { it.crossTraffic?.dataAvailable == true && it.crossTraffic.junctionCount == 0 })
     }
 
     @Test fun fewerMatchedCrossingsOutrankAnUnrelatedUncertainJunctionOrRoundaboutBonus() {

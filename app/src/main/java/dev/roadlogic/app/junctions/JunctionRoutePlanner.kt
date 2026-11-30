@@ -1,7 +1,8 @@
 package dev.roadlogic.app.junctions
 
+import dev.roadlogic.app.routing.RouteDeparture
 import dev.roadlogic.app.routing.RoutePlan
-import dev.roadlogic.app.routing.RouteThroughPoint
+import dev.roadlogic.app.routing.RouteSearchHint
 import dev.roadlogic.app.routing.RoutingPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -25,7 +26,8 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
         preferences: RoutingPreferences,
         allowOnline: Boolean,
         departureMillis: Long = System.currentTimeMillis(),
-        findDetour: (suspend (RoutePlan, List<RouteThroughPoint>) -> RoutePlan?)? = null,
+        exploreOppositeDeparture: Boolean = false,
+        findAlternative: (suspend (RoutePlan, RouteSearchHint) -> RoutePlan?)? = null,
         learnedWait: (SignalApproach, Long) -> Double? = { _, _ -> null },
     ): JunctionRouteRecommendation {
         val eligible = when {
@@ -59,7 +61,7 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
             if (signals != null) {
                 return JunctionRouteRecommendation(
                     JunctionSelector.rank(signalCandidates, signals.assessments.mapValues { it.value.signals },
-                        junction, standard, preferences, departureMillis, learnedWait),
+                        junction, standard, preferences, departureMillis, learnedWait).take(1),
                     notice = "Busy-road crossing preference unavailable because ${failure.reason}. Signal estimates are available.",
                     bundledDate = signals.bundledDate,
                 )
@@ -69,7 +71,8 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                 crossTraffic.enabled -> "Busy-road crossing preference"
                 else -> "Traffic-light preference"
             }
-            return JunctionRouteRecommendation(standard, "$description unavailable because ${failure.reason}.")
+            val fallback = if (crossTraffic.enabled) standard.take(1) else standard
+            return JunctionRouteRecommendation(fallback, "$description unavailable because ${failure.reason}.")
         }
 
         val signals = data.assessments.mapValues { it.value.signals }.toMutableMap()
@@ -96,15 +99,30 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
         val baselineVerified = baselineId != null && crossings[baselineId]?.dataAvailable == true
         val incompleteAlternative = analysisRoutes.any { crossings[it.id]?.dataAvailable != true }
         val initialChoice = ranked.firstOrNull()
-        if (baselineVerified && findDetour != null && initialChoice != null) {
-            val exits = initialChoice.crossTraffic?.passages.orEmpty().mapNotNull { it.leftTurnExit }.distinct()
-                .take(if (allowOnline) 2 else 1)
-            for (count in 1..exits.size) {
-                val currentChoice = ranked.first()
-                val currentCrossings = currentChoice.crossTraffic?.junctionCount ?: break
-                if (currentCrossings == 0) break
+        if (baselineVerified && findAlternative != null && initialChoice != null) {
+            val initialDeparture = RouteDeparture.from(initialChoice)
+            val attempts = if (allowOnline) 2 else 1
+            val hints = buildList {
+                if (allowOnline && exploreOppositeDeparture && initialDeparture != null) {
+                    val opposite = initialDeparture.opposite()
+                    if (annotated.none { RouteDeparture.from(it)?.let(opposite::matches) == true }) {
+                        add(RouteSearchHint.Departure(opposite))
+                    }
+                }
+                val exits = initialChoice.crossTraffic?.passages.orEmpty().mapNotNull { it.leftTurnExit }.distinct()
+                for (count in 1..minOf(exits.size, attempts - size)) {
+                    add(RouteSearchHint.Through(exits.take(count)))
+                }
+            }
+            for (hint in hints) {
+                // A clear route in the other direction can still leave a useful choice to find
+                // in the original direction.
+                if (hint is RouteSearchHint.Through && ranked.any {
+                        it.crossTraffic?.junctionCount == 0 &&
+                            (initialDeparture == null || RouteDeparture.from(it)?.let(initialDeparture::matches) == true)
+                    }) break
                 val detour = try {
-                    withTimeout(DETOUR_TIMEOUT_MS) { findDetour(initialChoice, exits.take(count)) }
+                    withTimeout(DETOUR_TIMEOUT_MS) { findAlternative(initialChoice, hint) }
                 } catch (_: TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
                     break
@@ -116,6 +134,8 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                 if (detour.hasConfirmedClosure || annotated.any { it.points == detour.points || it.id == detour.id } ||
                     detour.maneuvers.count { it.type == 12 || it.type == 13 } >
                         initialChoice.maneuvers.count { it.type == 12 || it.type == 13 }) continue
+                if (hint is RouteSearchHint.Departure &&
+                    RouteDeparture.from(detour)?.let(hint.direction::matches) != true) continue
                 val assessment = try {
                     // A detour must be checkable with local data. Don't trigger an extra Overpass
                     // download or make the app depend on an unrelated network service.
@@ -124,7 +144,9 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                 } catch (_: JunctionDataUnavailable) {
                     continue
                 }
-                if (!assessment.crossTraffic.dataAvailable || assessment.crossTraffic.junctionCount >= currentCrossings) continue
+                if (!assessment.crossTraffic.dataAvailable) continue
+                if (hint is RouteSearchHint.Through &&
+                    assessment.crossTraffic.junctionCount >= (initialChoice.crossTraffic?.junctionCount ?: 0)) continue
                 signals[detour.id] = assessment.signals
                 crossings[detour.id] = assessment.crossTraffic
                 val withSignals = if (junction.enabled) {
@@ -158,9 +180,11 @@ internal fun reconcileRoutePreview(
     displayed: List<RoutePlan>,
     ranked: List<RoutePlan>,
     chosenRouteId: String?,
+    onlyRanked: Boolean = false,
 ): List<RoutePlan> {
     if (chosenRouteId == null || displayed.none { it.id == chosenRouteId }) return ranked
     val byId = ranked.associateBy { it.id }
+    if (onlyRanked && chosenRouteId !in byId) return ranked
     val displayedIds = displayed.mapTo(hashSetOf()) { it.id }
-    return displayed.map { byId[it.id] ?: it } + ranked.filter { it.id !in displayedIds }
+    return displayed.mapNotNull { byId[it.id] ?: it.takeUnless { onlyRanked } } + ranked.filter { it.id !in displayedIds }
 }

@@ -238,37 +238,33 @@ object CrossTrafficSelector {
         val baselineIsVerified = allValid.any {
             it.id == requestedBaselineId && it.crossTraffic?.dataAvailable == true
         }
-        if (!baselineIsVerified) return standard.mapIndexed { index, route ->
-            val verified = analyses[route.id]?.takeIf { it.dataAvailable }
+        if (!baselineIsVerified) return standard.ifEmpty { routes }.take(1).map { route ->
             route.copy(
-                crossTraffic = verified,
-                selectionReason = when {
-                    index == 0 -> "Standard route kept; cross-traffic matching could not verify it."
-                    verified == null -> "Cross-traffic matching incomplete; not used for automatic selection."
-                    else -> "Alternative route; the standard route could not be verified for automatic reranking."
-                },
+                crossTraffic = analyses[route.id]?.takeIf { it.dataAvailable },
+                selectionReason = "Standard route kept because road matching could not verify the crossing comparison.",
             )
         }
 
         // Compare only routes with complete-enough matching. An incomplete alternative is never
         // assigned zero risk and cannot disable analysis of the verified alternatives.
         val valid = allValid.filter { it.crossTraffic?.dataAvailable == true }
-        if (valid.isEmpty()) return standard
         val preferred = valid.filter { route ->
             (!preferences.avoidTolls || !route.hasToll) && (!preferences.avoidFerries || !route.hasFerry)
         }.ifEmpty { valid }
         val baseline = preferred.firstOrNull { it.id == requestedBaselineId }
             ?: preferred.minByOrNull(::realisticDuration)
-            ?: return standard
+            ?: return standard.take(1)
         val maximum = settings.maximumExtraMinutes.coerceIn(0, CrossTrafficSettings.MAX_EXTRA_MINUTES) * 60.0
         val baselineTime = realisticDuration(baseline)
-        val withinLimit = preferred.filter { realisticDuration(it) - baselineTime <= maximum + 1e-6 }
+        val withinLimit = preferred.filter {
+            (baseline.hasToll || !it.hasToll) && realisticDuration(it) - baselineTime <= maximum + 1e-6
+        }
         val riskOrder = compareBy<RoutePlan> { it.crossTraffic!!.junctionCount }
             .thenBy { preferenceScore(it, roundaboutsByRoute, preferRoundabouts) }
             .thenByDescending { if (preferRoundabouts) roundaboutsByRoute[it.id] ?: 0 else 0 }
             .thenBy(::realisticDuration)
             .thenBy { it.distanceMetres }
-        val leastRisk = withinLimit.filter { baseline.hasToll || !it.hasToll }.minWithOrNull(riskOrder) ?: baseline
+        val leastRisk = withinLimit.minWithOrNull(riskOrder) ?: baseline
         val baselineRisk = preferenceScore(baseline, roundaboutsByRoute, preferRoundabouts)
         val leastRiskScore = preferenceScore(leastRisk, roundaboutsByRoute, preferRoundabouts)
         val roundaboutPreferenceBreaksTie = preferRoundabouts &&
@@ -281,19 +277,14 @@ object CrossTrafficSelector {
             leastRisk
         } else baseline
 
-        val verifiedRoutes = listOf(selected) + withinLimit.filter { it.id != selected.id }.sortedWith(riskOrder)
-        val unverifiedRoutes = allValid.filter { route ->
-            route.crossTraffic?.dataAvailable != true && route.id != selected.id &&
-                realisticDuration(route) - baselineTime <= maximum + 1e-6
-        }.map { route ->
-            route.copy(selectionReason = "Cross-traffic matching incomplete; not used for automatic selection.")
-        }
-        return (verifiedRoutes + unverifiedRoutes).map { route ->
+        val selectedCrossings = selected.crossTraffic!!.junctionCount
+        // All routes offered in the preview must meet the same crossing preference.
+        val alternatives = withinLimit.filter { it.id != selected.id && it.crossTraffic!!.junctionCount == selectedCrossings }
+        return (listOf(selected) + alternatives.sortedWith(riskOrder)).map { route ->
             val analysis = route.crossTraffic?.copy(detourFromStandardSeconds = realisticDuration(route) - baselineTime)
             val avoidedCrossings = (baseline.crossTraffic?.junctionCount ?: 0) - (route.crossTraffic?.junctionCount ?: 0)
             val addedRoundabouts = (roundaboutsByRoute[route.id] ?: 0) - (roundaboutsByRoute[baseline.id] ?: 0)
             route.copy(selectionReason = when {
-                route.selectionReason.startsWith("Cross-traffic matching incomplete") -> route.selectionReason
                 route.id == selected.id && route.id == baseline.id && (analysis?.junctionCount ?: 0) > 0 ->
                     "Standard route kept. No checked route reduced crossing risk within your ${settings.maximumExtraMinutes}-minute limit."
                 route.id == selected.id && route.id != baseline.id && avoidedCrossings > 0 ->

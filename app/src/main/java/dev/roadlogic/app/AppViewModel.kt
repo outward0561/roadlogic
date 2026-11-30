@@ -313,7 +313,7 @@ class AppViewModel(context: Context) : ViewModel() {
         if (mutableDestination.value != null) calculateRoute()
     }
     fun selectRoute(index: Int) {
-        if (mutableNavigationMode.value != NavigationMode.NONE) return
+        if (mutableNavigationMode.value != NavigationMode.NONE || mutableRouting.value || mutableJunctionPreview.value.checkingCrossings) return
         val route = mutableRoutes.value?.routes?.getOrNull(index) ?: return
         chosenPreviewRouteId = route.id
         mutableRouteIndex.value = index
@@ -345,7 +345,9 @@ class AppViewModel(context: Context) : ViewModel() {
         trafficEnabled: Boolean = settings.value.trafficEnabled,
     ) {
         val destination = mutableDestination.value ?: return
-        val origin = originOverride ?: mutableManualOrigin.value ?: location.value?.coordinates
+        val manualOrigin = mutableManualOrigin.value
+        val fix = location.value
+        val origin = originOverride ?: manualOrigin ?: fix?.coordinates
         if (origin == null) {
             mutableRouteError.value = "Choose a starting point or enable location."
             return
@@ -353,6 +355,7 @@ class AppViewModel(context: Context) : ViewModel() {
         cancelRoutePlanning()
         val requestId = routeRequestId
         val planningPreview = mutableNavigationMode.value == NavigationMode.NONE
+        val exploreOppositeDeparture = planningPreview && (manualOrigin != null || (fix?.speedMetresPerSecond ?: 0f) < 2f)
         val junctionOptions = junctionSettings.value
         val crossTrafficOptions = crossTrafficSettings()
         requestedJunctionSettings = junctionOptions
@@ -427,20 +430,22 @@ class AppViewModel(context: Context) : ViewModel() {
                     junctionPlanner.recommend(
                         routesForScoring, standard, junctionOptions, crossTrafficOptions, preferences,
                         allowOnline = planningPreview,
-                        findDetour = findDetour@{ current, through ->
-                            val candidate = engine.calculateThrough(origin, destination, through, current.profile, preferences)
-                            if ((!current.hasToll && candidate.hasToll) || (!current.hasFerry && candidate.hasFerry)) return@findDetour null
+                        exploreOppositeDeparture = exploreOppositeDeparture,
+                        findAlternative = findAlternative@{ current, hint ->
+                            val candidate = engine.calculateAlternative(origin, destination, current.profile, preferences, hint)
+                                ?: return@findAlternative null
+                            if ((!current.hasToll && candidate.hasToll) || (!current.hasFerry && candidate.hasFerry)) return@findAlternative null
                             val closureMatches = withContext(Dispatchers.Default) {
                                 RouteTrafficMatcher.match(candidate, incidents)
                             }
-                            if (RouteTrafficMatcher.hasConfirmedClosure(closureMatches)) return@findDetour null
+                            if (RouteTrafficMatcher.hasConfirmedClosure(closureMatches)) return@findAlternative null
                             val zones = roadZoneData.value
                             if (zones != null && withContext(Dispatchers.Default) {
                                     val currentZones = RoadZoneMatcher.warningsForRoute(current, zones).mapTo(hashSetOf()) { it.zoneId }
                                     RoadZoneMatcher.warningsForRoute(candidate, zones).any { it.zoneId !in currentZones }
-                                }) return@findDetour null
+                                }) return@findAlternative null
                             val estimated = roadAttributesRepository.estimateRoutes(listOf(candidate)).single()
-                            if (current.roadSpeedEstimate != null && estimated.roadSpeedEstimate == null) return@findDetour null
+                            if (current.roadSpeedEstimate != null && estimated.roadSpeedEstimate == null) return@findAlternative null
                             trafficState = trafficState?.let {
                                 it.copy(matchesByRouteId = it.matchesByRouteId + (estimated.id to closureMatches))
                             }
@@ -452,11 +457,14 @@ class AppViewModel(context: Context) : ViewModel() {
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    JunctionRouteRecommendation(standard, notice = "Junction preferences could not be checked.")
+                    val fallback = if (crossTrafficOptions.enabled) standard.take(1) else standard
+                    JunctionRouteRecommendation(fallback, notice = "Junction preferences could not be checked.")
                 }
                 if (requestId != routeRequestId) return@launch
                 val chosenId = chosenPreviewRouteId.takeIf { planningPreview }
-                val selectedRoutes = reconcileRoutePreview(standard, recommendation.routes, chosenId)
+                val selectedRoutes = reconcileRoutePreview(
+                    standard, recommendation.routes, chosenId, onlyRanked = crossTrafficOptions.enabled,
+                )
                 val bundle = candidates.copy(routes = selectedRoutes)
                 mutableRoutes.value = bundle
                 mutableRouteTrafficState.value = trafficState
