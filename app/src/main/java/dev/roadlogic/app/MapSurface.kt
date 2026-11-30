@@ -183,20 +183,26 @@ fun MapSurface(
         }
     }
 
-    LaunchedEffect(map, styleGeneration, location, destination, route, zoneGeoJson) {
+    LaunchedEffect(map, styleGeneration, zoneGeoJson) {
         map?.style?.getSourceAs<GeoJsonSource>(ZONE_SOURCE)?.setGeoJson(
             zoneGeoJson ?: "{\"type\":\"FeatureCollection\",\"features\":[]}"
         )
+    }
+    LaunchedEffect(map, styleGeneration, route?.id) {
         map?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE)?.let { source ->
             if (route != null) source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(route.points.map { Point.fromLngLat(it.longitude, it.latitude) })))
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
         }
-        map?.style?.getSourceAs<GeoJsonSource>(LOCATION_SOURCE)?.let { source ->
-            if (location != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(location.coordinates.longitude, location.coordinates.latitude)))
-        }
+    }
+    LaunchedEffect(map, styleGeneration, destination) {
         map?.style?.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE)?.let { source ->
             if (destination != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(destination.longitude, destination.latitude)))
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
+        }
+    }
+    LaunchedEffect(map, styleGeneration, location, followNavigation) {
+        map?.style?.getSourceAs<GeoJsonSource>(LOCATION_SOURCE)?.let { source ->
+            if (location != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(location.coordinates.longitude, location.coordinates.latitude)))
         }
         if (map != null && styleGeneration > 0 && location != null && (!centeredOnLocation || followNavigation)) {
             val update = CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), if (followNavigation) 16.0 else 15.0)

@@ -125,7 +125,7 @@ fun RoutePanel(
         }
     }
     if (route.roadSpeedEstimate == null) {
-        Text("UK road-speed data does not cover this route; Valhalla timing is used.", style = MaterialTheme.typography.bodySmall)
+        Text("Mapped speed data is unavailable for this route. Using Valhalla journey times.", style = MaterialTheme.typography.bodySmall)
     }
     route.roadSpeedEstimate?.let { estimate ->
         val currentLimit = progress?.let { estimate.speedLimitAt(it.projectedDistanceAlongMetres) }

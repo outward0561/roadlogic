@@ -15,15 +15,19 @@ object RoadSpeedMatcher {
     private const val GRID_CELLS_PER_DEGREE = 1_000.0
     private const val HEADING_COSINE_MIN = 0.35
     private const val METRES_PER_DEGREE = 111_320.0
+    private const val MAX_INDEX_REFERENCES = 300_000L
 
     data class Result(val edges: List<MatchedRoadEdge>, val calmingFeatures: List<MatchedCalmingFeature>)
 
-    fun match(route: RoutePlan, data: BundledRoadAttributes): Result = Matcher(data).match(route)
+    fun match(route: RoutePlan, data: BundledRoadAttributes): Result = matcher(data).match(route)
 
-    fun matcher(data: BundledRoadAttributes): Matcher = Matcher(data)
+    fun matcher(data: BundledRoadAttributes, checkActive: () -> Unit = {}): Matcher = Matcher(data, checkActive)
 
-    class Matcher internal constructor(private val data: BundledRoadAttributes) {
-        private val index = SegmentIndex(data.segments)
+    class Matcher internal constructor(
+        private val data: BundledRoadAttributes,
+        private val checkActive: () -> Unit,
+    ) {
+        private val index = SegmentIndex(data.segments, checkActive)
 
         fun match(route: RoutePlan): Result {
             if (route.points.size < 2) return Result(emptyList(), emptyList())
@@ -32,6 +36,7 @@ object RoadSpeedMatcher {
             val routeEdgesByWay = mutableMapOf<Long, MutableList<Int>>()
 
             for (edgeIndex in 0 until route.points.lastIndex) {
+                checkActive()
                 val start = route.points[edgeIndex]
                 val end = route.points[edgeIndex + 1]
                 val direction = vector(start, end)
@@ -53,6 +58,7 @@ object RoadSpeedMatcher {
             }
 
             val calming = data.calmingFeatures.mapNotNull { feature ->
+                checkActive()
                 var bestDistance = Double.POSITIVE_INFINITY
                 var bestAlong = 0.0
                 for (wayId in feature.vehicleWayIds) {
@@ -75,11 +81,13 @@ object RoadSpeedMatcher {
 
     private data class Candidate(val segment: OsmSpeedSegment, val distance: Double, val followsOsmWay: Boolean, val headingFit: Double)
 
-    private class SegmentIndex(segments: List<OsmSpeedSegment>) {
+    private class SegmentIndex(segments: List<OsmSpeedSegment>, checkActive: () -> Unit) {
         private val cells = mutableMapOf<Long, MutableList<OsmSpeedSegment>>()
 
         init {
+            var remainingReferences = MAX_INDEX_REFERENCES
             for (segment in segments) {
+                checkActive()
                 val middleLat = (segment.start.latitude + segment.end.latitude) / 2.0
                 val latMargin = MATCH_RADIUS_METRES / METRES_PER_DEGREE
                 val lonMargin = MATCH_RADIUS_METRES / (METRES_PER_DEGREE * cos(Math.toRadians(middleLat)).coerceAtLeast(0.1))
@@ -87,6 +95,8 @@ object RoadSpeedMatcher {
                 val north = floor((max(segment.start.latitude, segment.end.latitude) + latMargin) * GRID_CELLS_PER_DEGREE).toInt()
                 val west = floor((min(segment.start.longitude, segment.end.longitude) - lonMargin) * GRID_CELLS_PER_DEGREE).toInt()
                 val east = floor((max(segment.start.longitude, segment.end.longitude) + lonMargin) * GRID_CELLS_PER_DEGREE).toInt()
+                remainingReferences -= (north - south + 1L) * (east - west + 1L)
+                check(remainingReferences >= 0L) { "Road matching index budget exceeded" }
                 for (lat in south..north) for (lon in west..east) {
                     cells.getOrPut(key(lat, lon)) { mutableListOf() } += segment
                 }

@@ -5,18 +5,21 @@ import android.database.sqlite.SQLiteDatabase
 import com.google.gson.JsonParser
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.junctions.JunctionPackManifest
+import dev.roadlogic.app.junctions.OsmRouteQuery
 import dev.roadlogic.app.routing.RoutePlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
+import kotlin.math.ceil
 import kotlin.math.floor
 
 data class OsmSpeedSegment(
@@ -83,7 +86,7 @@ data class RouteCoveragePolygon(val rings: List<List<Coordinates>>) {
             (b.latitude - a.latitude) * (c.longitude - a.longitude)
 }
 
-/** Loads only offline OSM tiles touched by candidate routes, verifying every extracted SQLite file. */
+/** Reads road attributes near the candidate routes from the verified SQLite tiles. */
 internal class BundledRoadAttributesRepository(
     context: Context,
     private val cache: File = File(context.cacheDir, "bundled-road-attributes"),
@@ -91,49 +94,52 @@ internal class BundledRoadAttributesRepository(
 ) {
     private val manifest by lazy { openAsset("manifest.json").bufferedReader().use(JunctionPackManifest::parse) }
     private val verified = mutableSetOf<String>()
-    private val cacheLock = Any()
     private val loadMutex = Mutex()
-    private var cachedTileNames: Set<String>? = null
-    private var cachedDataset: BundledRoadAttributes? = null
 
-    suspend fun estimateRoutes(routes: List<RoutePlan>): List<RoutePlan> {
-        val roadData = load(routes) ?: return routes
-        return withContext(Dispatchers.Default) {
-            val matcher = RoadSpeedMatcher.matcher(roadData)
-            routes.map { route ->
-                ensureActive()
-                if (!roadData.covers(route)) route else {
-                    val matches = matcher.match(route)
-                    route.copy(roadSpeedEstimate = RoadSpeedEtaCalculator.estimate(
-                        route, matches.edges, matches.calmingFeatures, roadData.snapshotDate,
-                    ))
+    suspend fun estimateRoutes(routes: List<RoutePlan>): List<RoutePlan> = withContext(Dispatchers.IO) {
+        // Keep only one set of road segments and one matching index on the heap at a time.
+        loadMutex.withLock {
+            val roadData = loadTiles(routes) ?: return@withLock routes
+            try {
+                withContext(Dispatchers.Default) {
+                    val scoringContext = currentCoroutineContext()
+                    val matcher = RoadSpeedMatcher.matcher(roadData) { scoringContext.ensureActive() }
+                    routes.map { route ->
+                        ensureActive()
+                        if (!roadData.covers(route)) route else {
+                            val matches = matcher.match(route)
+                            route.copy(roadSpeedEstimate = RoadSpeedEtaCalculator.estimate(
+                                route, matches.edges, matches.calmingFeatures, roadData.snapshotDate,
+                            ))
+                        }
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IllegalStateException) {
+                // A road data budget or consistency check failed. Use the router's estimate.
+                routes
             }
         }
     }
 
     suspend fun load(routes: List<RoutePlan>): BundledRoadAttributes? = withContext(Dispatchers.IO) {
-        loadMutex.lock()
-        try {
-            loadTiles(routes)
-        } finally {
-            loadMutex.unlock()
-        }
+        loadMutex.withLock { loadTiles(routes) }
     }
 
     private suspend fun loadTiles(routes: List<RoutePlan>): BundledRoadAttributes? {
         return try {
             require(routes.isNotEmpty())
             val data = manifest
-            val requiredTiles = routes.flatMap { tileNamesFor(it.points) }.toSortedSet()
-            val cached = synchronized(cacheLock) {
-                if (cachedTileNames == requiredTiles) cachedDataset else null
-            }
-            if (cached != null) return cached
+            val covered = routes.filter { data.covers(it.points) }
+            if (covered.isEmpty()) return null
+            val requiredTiles = boxesByTile(OsmRouteQuery.corridorBounds(
+                covered, chunkLengthMetres = 300.0, paddingMetres = 55.0, gridDegrees = 0.0001,
+            ))
             val tags = mutableMapOf<Long, Map<String, String>>()
             val segments = linkedMapOf<Pair<Long, Int>, OsmSpeedSegment>()
             val features = mutableMapOf<Long, MutableFeature>()
-            for (name in requiredTiles) {
+            for ((name, boxes) in requiredTiles) {
                 currentCoroutineContext().ensureActive()
                 val info = data.tiles[name] ?: continue
                 val file = materialise(name, info)
@@ -141,65 +147,110 @@ internal class BundledRoadAttributesRepository(
                     file.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                 ).use { db ->
                     check(db.version == JunctionPackManifest.VERSION)
-                    db.rawQuery("SELECT id, tags FROM way", null).use { rows ->
-                        while (rows.moveToNext()) {
-                            val id = rows.getLong(0)
-                            if (id !in tags) tags[id] = parseTags(rows.getString(1))
-                        }
-                    }
-                    db.rawQuery("SELECT way_id, seq, a_lat, a_lon, b_lat, b_lon FROM segment", null).use { rows ->
-                        while (rows.moveToNext()) {
-                            val wayId = rows.getLong(0)
-                            val sequence = rows.getInt(1)
-                            segments.putIfAbsent(
-                                wayId to sequence,
-                                OsmSpeedSegment(
-                                    wayId, sequence,
-                                    Coordinates(rows.getInt(2) / SCALE, rows.getInt(3) / SCALE),
-                                    Coordinates(rows.getInt(4) / SCALE, rows.getInt(5) / SCALE),
-                                ),
-                            )
-                        }
-                    }
-                    db.rawQuery(
-                        "SELECT f.id, f.lat, f.lon, f.kind, fw.way_id FROM feature f " +
-                            "JOIN feature_way fw ON f.id = fw.osm_id", null,
-                    ).use { rows ->
-                        while (rows.moveToNext()) {
-                            val id = rows.getLong(0)
-                            val type = TrafficCalmingType.fromOsm(rows.getString(3)) ?: continue
-                            val feature = features.getOrPut(id) {
-                                MutableFeature(
-                                    id,
-                                    Coordinates(rows.getInt(1) / SCALE, rows.getInt(2) / SCALE),
-                                    type,
-                                )
-                            }
-                            feature.wayIds += rows.getLong(4)
-                        }
-                    }
+                    readTile(db, boxes, tags, segments, features)
                 }
                 file.setLastModified(System.currentTimeMillis())
                 pruneCache(file)
             }
-            val dataset = BundledRoadAttributes(
+            if (segments.isEmpty()) return null
+            BundledRoadAttributes(
                 snapshotDate = data.date,
                 roadTags = tags,
                 segments = segments.values.toList(),
                 calmingFeatures = features.values.map { OsmCalmingFeature(it.id, it.point, it.type, it.wayIds) },
                 coverage = data.polygons.map(::RouteCoveragePolygon),
             )
-            synchronized(cacheLock) {
-                cachedTileNames = requiredTiles
-                cachedDataset = dataset
-            }
-            dataset
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
     }
+
+    private suspend fun readTile(
+        db: SQLiteDatabase,
+        boxes: List<RoadBounds>,
+        tags: MutableMap<Long, Map<String, String>>,
+        segments: MutableMap<Pair<Long, Int>, OsmSpeedSegment>,
+        features: MutableMap<Long, MutableFeature>,
+    ) {
+        val context = currentCoroutineContext()
+        val south = boxes.minOf { it.south }.toString()
+        val north = boxes.maxOf { it.north }.toString()
+        val west = boxes.minOf { it.west }.toString()
+        val east = boxes.maxOf { it.east }.toString()
+        val missingWayIds = linkedSetOf<Long>()
+        // The first filter is an inexpensive rectangle check in SQLite. The individual boxes
+        // keep bends and distinct alternatives from loading the entire area between them.
+        db.rawQuery(
+            "SELECT way_id, seq, a_lat, a_lon, b_lat, b_lon FROM segment " +
+                "WHERE MIN(a_lat, b_lat) <= CAST(? AS INTEGER) AND MAX(a_lat, b_lat) >= CAST(? AS INTEGER) " +
+                "AND MIN(a_lon, b_lon) <= CAST(? AS INTEGER) AND MAX(a_lon, b_lon) >= CAST(? AS INTEGER)",
+            arrayOf(north, south, east, west),
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                context.ensureActive()
+                val aLat = rows.getInt(2)
+                val aLon = rows.getInt(3)
+                val bLat = rows.getInt(4)
+                val bLon = rows.getInt(5)
+                if (boxes.none { it.intersects(minOf(aLat, bLat), maxOf(aLat, bLat), minOf(aLon, bLon), maxOf(aLon, bLon)) }) continue
+                val wayId = rows.getLong(0)
+                val sequence = rows.getInt(1)
+                segments.getOrPut(wayId to sequence) {
+                    check(segments.size < MAX_SEGMENTS) { "Road segment budget exceeded" }
+                    OsmSpeedSegment(wayId, sequence, Coordinates(aLat / SCALE, aLon / SCALE), Coordinates(bLat / SCALE, bLon / SCALE))
+                }
+                if (wayId !in tags) missingWayIds += wayId
+            }
+        }
+        for (group in missingWayIds.chunked(400)) {
+            context.ensureActive()
+            val placeholders = group.joinToString(",") { "?" }
+            db.rawQuery("SELECT id, tags FROM way WHERE id IN ($placeholders)", group.map(Long::toString).toTypedArray())
+                .use { rows ->
+                    while (rows.moveToNext()) tags[rows.getLong(0)] = parseTags(rows.getString(1))
+                }
+        }
+        check(missingWayIds.all { it in tags }) { "Missing bundled road tags" }
+
+        db.rawQuery(
+            "SELECT f.id, f.lat, f.lon, f.kind, fw.way_id FROM feature f " +
+                "JOIN feature_way fw ON f.id = fw.osm_id WHERE f.lat BETWEEN ? AND ? AND f.lon BETWEEN ? AND ?",
+            arrayOf(south, north, west, east),
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                context.ensureActive()
+                val lat = rows.getInt(1)
+                val lon = rows.getInt(2)
+                if (boxes.none { it.intersects(lat, lat, lon, lon) }) continue
+                val type = TrafficCalmingType.fromOsm(rows.getString(3)) ?: continue
+                val id = rows.getLong(0)
+                val feature = features.getOrPut(id) {
+                    check(features.size < MAX_FEATURES) { "Traffic calming budget exceeded" }
+                    MutableFeature(id, Coordinates(lat / SCALE, lon / SCALE), type)
+                }
+                feature.wayIds += rows.getLong(4)
+            }
+        }
+    }
+
+    private data class RoadBounds(val south: Int, val north: Int, val west: Int, val east: Int) {
+        fun intersects(minLat: Int, maxLat: Int, minLon: Int, maxLon: Int): Boolean =
+            minLat <= north && maxLat >= south && minLon <= east && maxLon >= west
+    }
+
+    private fun boxesByTile(corridor: List<OsmRouteQuery.Bounds>): Map<String, List<RoadBounds>> =
+        buildMap<String, MutableList<RoadBounds>> {
+            for (area in corridor) {
+                val bounds = RoadBounds(lower(area.south), upper(area.north), lower(area.west), upper(area.east))
+                for (lat in tile(bounds.south)..tile(bounds.north)) {
+                    for (lon in tile(bounds.west)..tile(bounds.east)) {
+                        getOrPut("${lat}_$lon") { mutableListOf() }.add(bounds)
+                    }
+                }
+            }
+        }
 
     private data class MutableFeature(
         val id: Long,
@@ -249,7 +300,7 @@ internal class BundledRoadAttributesRepository(
 
     private fun pruneCache(keep: File) {
         val files = cache.listFiles()?.filter { it.isFile && it != keep }?.sortedBy { it.lastModified() }.orEmpty()
-        var bytes = files.sumOf { it.length() }
+        var bytes = keep.length() + files.sumOf { it.length() }
         for (file in files) {
             if (bytes <= MAX_CACHE_BYTES) break
             if (file.delete()) {
@@ -272,28 +323,14 @@ internal class BundledRoadAttributesRepository(
 
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
 
-    private fun tileNamesFor(points: List<Coordinates>): Set<String> {
-        if (points.size < 2) return emptySet()
-        val result = linkedSetOf<String>()
-        val marginLat = MARGIN_METRES / 111_000.0
-        for (index in 0 until points.lastIndex) {
-            val a = points[index]
-            val b = points[index + 1]
-            val marginLon = MARGIN_METRES / (111_000.0 * kotlin.math.cos(Math.toRadians((a.latitude + b.latitude) / 2)))
-            val minLat = minOf(a.latitude, b.latitude) - marginLat
-            val maxLat = maxOf(a.latitude, b.latitude) + marginLat
-            val minLon = minOf(a.longitude, b.longitude) - marginLon
-            val maxLon = maxOf(a.longitude, b.longitude) + marginLon
-            for (lat in floor(minLat * 4).toInt()..floor(maxLat * 4).toInt()) {
-                for (lon in floor(minLon * 4).toInt()..floor(maxLon * 4).toInt()) result += "${lat}_${lon}"
-            }
-        }
-        return result
-    }
-
     private companion object {
         const val SCALE = 10_000_000.0
-        const val MARGIN_METRES = 55.0
+        const val TILE_E7 = 2_500_000
+        const val MAX_SEGMENTS = 48_000
+        const val MAX_FEATURES = 12_000
         const val MAX_CACHE_BYTES = 192L * 1024 * 1024
+        fun lower(value: Double) = floor(value * SCALE).toInt()
+        fun upper(value: Double) = ceil(value * SCALE).toInt()
+        fun tile(value: Int) = Math.floorDiv(value, TILE_E7)
     }
 }

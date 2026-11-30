@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16 — Fix memory exhaustion on long routes
+
+- Load road speeds and traffic calming near the candidate route. Keep the decoded road graph and its matching index within explicit memory budgets.
+- Keep the routed candidates and Valhalla journey times if the speed data is unavailable or exceeds those budgets.
+- Update the route line and zone overlays independently of GPS marker updates.
+- Add a replay from Hadfield Way to London SE1 using the bundled road and junction data.
+
 ## 0.1.15 — Check both ways out and filter route choices
 
 - Check the opposite departure from the mapped start when ordinary routes head the same way. Validate the returned start and heading before comparing it.

@@ -36,8 +36,18 @@ internal object OsmRouteQuery {
             point.latitude in south..north && point.longitude in west..east
     }
 
-    fun corridorBounds(routes: List<RoutePlan>): List<Bounds> = routes
-        .flatMap { route -> compactAdjacentBounds(routePointBounds(route.points)) }
+    fun corridorBounds(
+        routes: List<RoutePlan>,
+        chunkLengthMetres: Double = CHUNK_LENGTH_METRES,
+        paddingMetres: Double = CORRIDOR_PADDING_METRES,
+        gridDegrees: Double = CACHE_GRID_DEGREES,
+    ): List<Bounds> = routes
+        .flatMap { route ->
+            compactAdjacentBounds(
+                routePointBounds(route.points, chunkLengthMetres, paddingMetres, gridDegrees),
+                maximumSpanMetres = 2 * (chunkLengthMetres + paddingMetres),
+            )
+        }
         .distinct()
         .sortedWith(compareBy<Bounds> { it.south }.thenBy { it.west }.thenBy { it.north }.thenBy { it.east })
 
@@ -83,7 +93,10 @@ internal object OsmRouteQuery {
     }
 
     /** Merge consecutive, nearly collinear route chunks while limiting added area. */
-    internal fun compactAdjacentBounds(bounds: List<Bounds>): List<Bounds> {
+    internal fun compactAdjacentBounds(
+        bounds: List<Bounds>,
+        maximumSpanMetres: Double = 2 * (CHUNK_LENGTH_METRES + CORRIDOR_PADDING_METRES),
+    ): List<Bounds> {
         if (bounds.size < 2) return bounds
         val result = mutableListOf<Bounds>()
         for (next in bounds) {
@@ -101,7 +114,9 @@ internal object OsmRouteQuery {
             val individualArea = approximateArea(previous) + approximateArea(next)
             val connected = previous.south <= next.north && next.south <= previous.north &&
                 previous.west <= next.east && next.west <= previous.east
-            if (connected && approximateArea(union) <= individualArea * CORRIDOR_MERGE_AREA_RATIO) {
+            // A succession of small expansions can otherwise merge an entire long diagonal route.
+            if (connected && approximateArea(union) <= individualArea * CORRIDOR_MERGE_AREA_RATIO &&
+                distanceMetres(Coordinates(union.south, union.west), Coordinates(union.north, union.east)) <= maximumSpanMetres) {
                 result[result.lastIndex] = union
             } else {
                 result += next
@@ -155,14 +170,19 @@ internal object OsmRouteQuery {
     fun queryCooldownSeconds(nextAllowedAtMillis: Long, nowMillis: Long): Long =
         ((nextAllowedAtMillis - nowMillis).coerceAtLeast(0L) + 999L) / 1_000L
 
-    private fun routePointBounds(points: List<Coordinates>): List<Bounds> {
+    private fun routePointBounds(
+        points: List<Coordinates>,
+        chunkLengthMetres: Double,
+        paddingMetres: Double,
+        gridDegrees: Double,
+    ): List<Bounds> {
         if (points.size < 2) return emptyList()
         val result = mutableListOf<Bounds>()
         var chunk = mutableListOf(points.first())
         var chunkLength = 0.0
 
         fun flush() {
-            if (chunk.size >= 2) result += boundsFor(chunk)
+            if (chunk.size >= 2) result += boundsFor(chunk, paddingMetres, gridDegrees)
         }
 
         for ((start, end) in points.zipWithNext()) {
@@ -173,11 +193,11 @@ internal object OsmRouteQuery {
                     if (chunk.lastOrNull() != end) chunk += end
                     break
                 }
-                val capacity = CHUNK_LENGTH_METRES - chunkLength
+                val capacity = chunkLengthMetres - chunkLength
                 if (remainingSegment <= capacity + 1e-6) {
                     if (chunk.lastOrNull() != end) chunk += end
                     chunkLength += remainingSegment
-                    if (chunkLength >= CHUNK_LENGTH_METRES - 1e-6) {
+                    if (chunkLength >= chunkLengthMetres - 1e-6) {
                         flush()
                         chunk = mutableListOf(end)
                         chunkLength = 0.0
@@ -200,18 +220,18 @@ internal object OsmRouteQuery {
         return result
     }
 
-    private fun boundsFor(points: List<Coordinates>): Bounds {
+    private fun boundsFor(points: List<Coordinates>, paddingMetres: Double, gridDegrees: Double): Bounds {
         require(points.all { it.latitude.isFinite() && it.longitude.isFinite() })
         val south = points.minOf { it.latitude }
         val north = points.maxOf { it.latitude }
         val west = points.minOf { it.longitude }
         val east = points.maxOf { it.longitude }
         val middleLatitude = Math.toRadians((south + north) / 2.0)
-        val latitudePadding = CORRIDOR_PADDING_METRES / METRES_PER_DEGREE
-        val longitudePadding = CORRIDOR_PADDING_METRES /
+        val latitudePadding = paddingMetres / METRES_PER_DEGREE
+        val longitudePadding = paddingMetres /
             (METRES_PER_DEGREE * cos(middleLatitude).coerceAtLeast(0.01))
-        fun floorGrid(value: Double) = floor(value / CACHE_GRID_DEGREES) * CACHE_GRID_DEGREES
-        fun ceilGrid(value: Double) = ceil(value / CACHE_GRID_DEGREES) * CACHE_GRID_DEGREES
+        fun floorGrid(value: Double) = floor(value / gridDegrees) * gridDegrees
+        fun ceilGrid(value: Double) = ceil(value / gridDegrees) * gridDegrees
         return Bounds(
             south = floorGrid((south - latitudePadding).coerceAtLeast(-90.0)).coerceAtLeast(-90.0),
             west = floorGrid((west - longitudePadding).coerceAtLeast(-180.0)).coerceAtLeast(-180.0),

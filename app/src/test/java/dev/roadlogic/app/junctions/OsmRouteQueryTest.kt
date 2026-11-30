@@ -41,6 +41,25 @@ class OsmRouteQueryTest {
         assertTrue(query.contains("[out:json][timeout:25]"))
     }
 
+    @Test fun shortBoxesAlongAnIntercityRouteDoNotGrowIntoOneLargeArea() {
+        val start = Coordinates(52.48, -1.74)
+        val end = Coordinates(51.50, -0.11)
+        val boxes = OsmRouteQuery.corridorBounds(
+            listOf(route("intercity", listOf(start, end))),
+            chunkLengthMetres = 300.0, paddingMetres = 55.0, gridDegrees = 0.0001,
+        )
+        assertTrue(boxes.size > 100)
+        assertTrue(boxes.all { it.north - it.south < 0.01 && it.east - it.west < 0.012 })
+        for (step in 0..100) {
+            val fraction = step / 100.0
+            val point = Coordinates(
+                start.latitude + (end.latitude - start.latitude) * fraction,
+                start.longitude + (end.longitude - start.longitude) * fraction,
+            )
+            assertTrue("Missing coverage at $point", boxes.any { it.contains(point) })
+        }
+    }
+
     @Test fun signalOnlyQueryDoesNotLoadBusyRoadTopology() {
         val boxes = OsmRouteQuery.corridorBounds(
             listOf(route("one", listOf(Coordinates(52.40, -1.96), Coordinates(52.40, -1.95)))),
