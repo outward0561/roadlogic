@@ -6,6 +6,7 @@
 - Offer only routes with the fewest checked difficult crossings found within the configured detour limit. Keep a single fallback when the crossing comparison is unavailable.
 - Show the first driving instruction in the route preview.
 - Replay both exits from Hadfield Way with the bundled junction and speed data.
+- [CI run 46327405473](https://github.com/outward0561/roadlogic/actions/runs/46327405473) passed 134 JVM and 35 Android 10 emulator tests with two optional skips. [Download the debug APK](https://github.com/outward0561/roadlogic/actions/runs/46327405473/artifacts/15335729839).
 
 ## 0.1.14 — Find detours around difficult right turns
 
