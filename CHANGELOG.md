@@ -6,6 +6,7 @@
 - Keep the routed candidates and Valhalla journey times if the speed data is unavailable or exceeds those budgets.
 - Update the route line and zone overlays independently of GPS marker updates.
 - Add a replay from Hadfield Way to London SE1 using the bundled road and junction data.
+- [CI run 46331234464](https://github.com/outward0561/roadlogic/actions/runs/46331234464) passed 135 JVM and 37 Android 10 emulator tests with two optional skips. [Download the debug APK](https://github.com/outward0561/roadlogic/actions/runs/46331234464/artifacts/15338800325).
 
 ## 0.1.15 — Check both ways out and filter route choices
 
