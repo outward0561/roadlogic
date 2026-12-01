@@ -4,15 +4,15 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | [CI run 46237958960](https://github.com/outward0561/roadlogic/actions/runs/46237958960): 118 JVM tests and 34 Android 10 emulator tests, zero failures/errors, one optional skip in each suite; `assembleDebug` produced and uploaded the [0.1.10 APK](https://github.com/outward0561/roadlogic/actions/runs/46237958960/artifacts/15301141002). |
+| Android project and debug APK | Tested | The 1.0.0 build passed JVM and Android 10 and 16 emulator checks. [CI run and debug artifact](https://github.com/outward0561/roadlogic/actions/runs/46771077413) |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
 | UK place, address, and postcode search through public Photon and Postcodes.io | Implemented, unverified | Provider and HTTP tests pass; on-device selection still needs validation; no local server is required |
 | Dark/light/system settings | Implemented, unverified | Persistence and UI check pending |
-| Map-first UI and collapsible route preview | Implemented, unverified | Instrumentation covers selecting a start and destination and expanding and collapsing the route sheet. |
-| Spoken GPS directions and voice selection | Implemented, unverified | Unit tests cover timing, deduplication, fallback and saved voice resolution. Device playback and screen-off guidance require verification. |
-| Signed private APK release | In progress | Local signing and a GitHub Actions publication workflow are available. |
+| Map-first UI and collapsible route preview | Tested | Android 10 instrumentation verified route planning from a selected start and that the details collapse after a downward swipe. |
+| Spoken GPS directions and voice selection | Tested | Unit tests cover timing, duplicate suppression and voice fallback. Android 16 verified voice settings and offline playback with the screen off and the GPS foreground service running. [Emulator results](https://github.com/outward0561/roadlogic/actions/runs/46771077413) |
+| Signed private APK release | Tested | The signed 1.0.0 APK installed on Android 10 and planned a live Valhalla route between two UK postcodes. [Private release](https://github.com/outward0561/roadlogic/releases/tag/v1.0.0) |
 | Valhalla HTTP routing and alternatives | Tested | Live Valhalla 3.9.1 test passed with Fastest, Balanced, Main Roads, and `auto_shorter` profiles |
 | Route display, GPS progress, and simulation UI | Implemented, unverified | APK builds; device UI check pending |
 | Screen-off navigation service | Implemented, unverified | Foreground location service and notification are in place; device validation pending |

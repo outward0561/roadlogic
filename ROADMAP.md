@@ -8,7 +8,7 @@
 6. In progress: provider interface and opt-in TfL London disruption/closure feed, freshness and geometric matching, closure-aware route scoring, and UI are implemented. Parser/matcher/scorer tests pass. TfL has no live speed feed; other licensed speed sources, traffic-based ETA and detour proposals remain.
 7. Speed limits and bump-aware ETA are implemented and tested in [CI run 46246774884](https://github.com/outward0561/roadlogic/actions/runs/46246774884). Camera data and alerts remain to be added.
 8. Public Photon and Postcodes.io place search are implemented; no local geocoding server is required. Validate selection on-device. Add properly licensed offline packages, investigate on-device routing, saved places, and optional search history.
-9. Complete accessibility, performance, privacy, release, and installation work. Assess Android Auto separately.
+9. RoadLogic 1.0.0 shipped with the map-first UI, route preview, spoken directions and private APK delivery. Accessibility, battery and performance testing on phones and Android Auto assessment remain. [Release](https://github.com/outward0561/roadlogic/releases/tag/v1.0.0)
 
 Junction preferences: initial conservative implementation with bounded cached Overpass acquisition, topology-gated estimates, 15-second signal scoring, capped roundabout reward and absolute detour filtering. See JUNCTION_PREFERENCES.md for supported cases and outstanding matching/testing work. Build and deterministic selector tests pass; full feature remains in progress.
 

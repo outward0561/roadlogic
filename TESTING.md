@@ -2,6 +2,10 @@
 
 The RoadLogic 1.0 checks cover speed-dependent speech timing, duplicate prompts, inaccurate fixes, spoken Valhalla fields and offline voice selection. The Android suite exercises saved speech settings and planning from a selected starting place against a local Valhalla fixture. The playback test uses an installed offline English voice when the emulator provides one. The **Android release** workflow installs the signed APK on the minimum supported Android version and exercises online UK postcode search and route preview.
 
+The signed 1.0.0 APK installed on Android 10. It resolved two public UK postcodes through the app and calculated a live Valhalla route. The verified 535,777,984-byte APK and its SHA-256 checksum are in the private release. [Release verification](https://github.com/outward0561/roadlogic/actions/runs/46771113387) · [RoadLogic 1.0.0](https://github.com/outward0561/roadlogic/releases/tag/v1.0.0)
+
+The regression run passed 141 JVM tests, 39 Android 10 tests and three Android 16 tests. The Android 16 tests included speech through an installed offline voice with the screen off. Three optional tests were skipped across the JVM and Android 10 suites. Early route-sheet tests failed because the accessibility tree retained the previous button label. The current test checks that the details appear and collapse on a downward swipe. The release install check moved to Android 10 after the Android 16 runner ran out of disk space while creating the emulator. [Regression results](https://github.com/outward0561/roadlogic/actions/runs/46771077413)
+
 ## UK route junction snapshot (0.1.10)
 
 The national Geofabrik input matched the publisher's checksum. The 27 November 2026 output contains 1,757,415 indexed nodes across 719 tiles. All tile hashes, schema versions and SQLite integrity checks passed. The output had no incomplete anchors. The compressed SQLite assets occupy 300,088,373 bytes. The importer produced identical output on repeated runs of a small PBF fixture and preserved direction tags and connected way IDs.
