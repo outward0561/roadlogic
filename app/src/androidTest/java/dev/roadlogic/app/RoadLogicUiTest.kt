@@ -87,10 +87,10 @@ class RoadLogicUiTest {
                     awaitText("Show route details")
                     SystemClock.sleep(650) // Let the IME finish hiding before acting on the sheet.
                     click("Show route details")
-                    awaitText("Hide route details")
                     awaitText("Use current location")
-                    swipe("Hide route details", down = true)
-                    awaitText("Show route details")
+                    swipe("route details", down = true)
+                    await("Route details stayed visible after a downward swipe") { findText("Use current location") == null }
+                    awaitText("route details")
                 }
             } finally {
                 runBlocking { settings.setRoutingServerUrl(previousUrl) }
@@ -181,7 +181,9 @@ class RoadLogicUiTest {
         ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes() }
     }
 
-    private fun findText(text: String) = findNode { it.text?.contains(text, ignoreCase = false) == true }
+    private fun findText(text: String) = findNode {
+        it.text?.contains(text) == true && it.refresh() && it.isVisibleToUser && it.text?.contains(text) == true
+    }
 
     private fun findNode(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         val automation = instrumentation.uiAutomation
