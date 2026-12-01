@@ -105,22 +105,27 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Install and launch signed APK
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 29
-          arch: x86_64
-          target: default
-          disk-size: 4096M
-          disable-animations: true
-          emulator-boot-timeout: 240
-          script: bash tools/smoke-install-apk.sh release/RoadLogic-*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: roadlogic-signed-release
           path: release/
           if-no-files-found: error
           compression-level: 0
+      - name: Free disk space for emulator
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          rm -rf app/build
+          df -h /
+      - name: Install and launch signed APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          disk-size: 3072M
+          disable-animations: true
+          emulator-boot-timeout: 240
+          script: bash tools/smoke-install-apk.sh release/RoadLogic-*.apk
 
   publish:
     needs: build

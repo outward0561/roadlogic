@@ -63,14 +63,20 @@ jobs:
         run: |
           mkdir -p app/build/roadlogic-android-results
           mv app/build/outputs/androidTest-results/connected app/build/roadlogic-android-results/api29
+      - name: Free the Android 10 emulator disk
+        run: |
+          if [[ -d "$HOME/.android/avd/test.avd" ]]; then avdmanager delete avd -n test; fi
+          sdkmanager --uninstall 'system-images;android-29;default;x86_64'
+          df -h /
       - name: Android 16 UI and voice tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           arch: x86_64
           target: google_apis
-          disk-size: 4096M
+          disk-size: 3072M
           disable-animations: true
+          emulator-boot-timeout: 240
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.roadlogic.app.RoadLogicUiTest
       - name: Verify APK and summarise tests
         if: always() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
