@@ -1,6 +1,6 @@
 # Testing
 
-The RoadLogic 1.0 checks cover speed-dependent speech timing, duplicate prompts, inaccurate fixes, spoken Valhalla fields and offline voice selection. The Android suite exercises saved speech settings and planning from a selected starting place against a local Valhalla fixture. The playback test uses an installed offline English voice when the emulator provides one. The **Android release** workflow installs the actual signed APK on Android 16 before publication.
+The RoadLogic 1.0 checks cover speed-dependent speech timing, duplicate prompts, inaccurate fixes, spoken Valhalla fields and offline voice selection. The Android suite exercises saved speech settings and planning from a selected starting place against a local Valhalla fixture. The playback test uses an installed offline English voice when the emulator provides one. The **Android release** workflow installs the signed APK on the minimum supported Android version and exercises online UK postcode search and route preview.
 
 ## UK route junction snapshot (0.1.10)
 
