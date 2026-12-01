@@ -24,6 +24,8 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successf
 
 For signed releases, use the same password-protected PKCS12 key for each update. Keep a secure backup under the repository owner’s control. The manual **Android release** workflow uses `ROADLOGIC_RELEASE_KEYSTORE_B64` and `ROADLOGIC_RELEASE_PASSWORD` and signs with the `roadlogic-release` alias. To sign locally after the tests pass, run `./gradlew assembleRelease`, set `ROADLOGIC_RELEASE_KEYSTORE` and `ROADLOGIC_RELEASE_PASSWORD_FILE` to the private files, and run `bash tools/sign-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk release`. The script checks alignment and the APK signature and produces a SHA-256 checksum for the release.
 
+For the first release only, the **Android release** workflow can create the signing key on its runner using an RSA public key supplied by the repository owner. It stores the encrypted PKCS12 keystore and wrapped passphrase as a temporary private artifact. Keep the release in draft until the owner has recovered the backup and confirmed it matches the APK signer.
+
 ## Local routing development
 
 Start Valhalla using the instructions in [backend/valhalla/README.md](backend/valhalla/README.md). In the Android emulator, the default endpoint `http://10.0.2.2:8002` reaches the host router. On a physical device, set a reachable development endpoint in Settings. Route requests send origin and destination coordinates to that endpoint. The app queries several Valhalla costing profiles and ranks geometrically distinct results by the selected routing mode. GPS navigation uses a location foreground service for screen-off operation; this still needs device validation.

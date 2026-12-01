@@ -59,6 +59,7 @@ jobs:
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.liveOsm=${{ inputs.live_osm || 'false' }}
       - name: Save Android 10 results
+        if: always() && hashFiles('app/build/outputs/androidTest-results/connected/**/*.xml') != ''
         run: |
           mkdir -p app/build/roadlogic-android-results
           mv app/build/outputs/androidTest-results/connected app/build/roadlogic-android-results/api29
@@ -72,6 +73,7 @@ jobs:
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.roadlogic.app.RoadLogicUiTest
       - name: Verify APK and summarise tests
+        if: always() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
         run: |
           test -s app/build/outputs/apk/debug/app-debug.apk
           python3 - <<'PYTEST'
@@ -103,6 +105,11 @@ jobs:
           for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android 10', 'app/build/roadlogic-android-results/api29/**/*.xml'), ('Android 16', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
               roots = [ET.parse(p).getroot() for p in glob.glob(pattern, recursive=True)]
               print(label, {k: sum(int(r.get(k, 0)) for r in roots) for k in ['tests', 'failures', 'errors', 'skipped']})
+              for root in roots:
+                  for case in root.iter('testcase'):
+                      failure = case.find('failure')
+                      if failure is not None:
+                          print(case.attrib['classname'], case.attrib['name'], (failure.text or '').splitlines()[:3])
           PYTEST
       - name: Upload test reports
         if: always()
@@ -115,6 +122,7 @@ jobs:
             app/build/outputs/androidTest-results/
             app/build/roadlogic-android-results/
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
         with:
           name: roadlogic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
