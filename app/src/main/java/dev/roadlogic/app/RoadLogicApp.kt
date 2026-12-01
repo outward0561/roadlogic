@@ -108,6 +108,9 @@ private fun MapScreen(
     val simulatedFix by model.simulatedFix.collectAsStateWithLifecycle()
     val selectedRoute = routes?.routes?.getOrNull(routeIndex)
     val driving = navigationMode != NavigationMode.NONE || progress?.completed == true
+    var routeDetailsExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(destination) { routeDetailsExpanded = false }
+    LaunchedEffect(routeError) { if (routeError != null) routeDetailsExpanded = true }
     var zoneWarnings by remember(selectedRoute) { mutableStateOf<List<RoadZoneWarning>>(emptyList()) }
     LaunchedEffect(selectedRoute, roadZoneData, settings.showRoadZones) {
         val route = selectedRoute
@@ -213,17 +216,19 @@ private fun MapScreen(
                         if (point != null) {
                             RoutePreviewSheet(
                                 model = model,
-                                destination = point,
                                 destinationLabel = destinationLabel ?: "Map pin",
                                 location = fix,
                                 units = settings.units,
                                 canUseLocation = hasLocationPermission,
                                 onRequestLocation = requestLocationPermission,
                                 onChangeStart = {
+                                    routeDetailsExpanded = false
                                     model.searchForStart.value = true
                                     model.updatePlaceSearchQuery("")
                                 },
                                 onStart = startGpsNavigation,
+                                expanded = routeDetailsExpanded,
+                                onExpandedChange = { routeDetailsExpanded = it },
                                 zoneWarnings = zoneWarnings,
                                 maxDetailsHeight = detailsHeight,
                                 modifier = Modifier.fillMaxWidth(),

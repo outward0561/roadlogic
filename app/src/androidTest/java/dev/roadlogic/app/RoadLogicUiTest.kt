@@ -84,7 +84,9 @@ class RoadLogicUiTest {
                     click("Choose a different starting place")
                     enterCoordinates("52.4862, -1.8904")
                     click("Coordinates")
-                    swipe("Show route details", down = false)
+                    awaitText("Show route details")
+                    SystemClock.sleep(650) // Let the IME finish hiding before acting on the sheet.
+                    click("Show route details")
                     awaitText("Hide route details")
                     awaitText("Use current location")
                     swipe("Hide route details", down = true)
@@ -166,6 +168,7 @@ class RoadLogicUiTest {
 
     private fun swipe(label: String, down: Boolean) {
         awaitText(label)
+        SystemClock.sleep(250)
         val bounds = Rect()
         requireNotNull(findText(label)).getBoundsInScreen(bounds)
         val distance = (80 * context.resources.displayMetrics.density).toInt()
@@ -208,7 +211,12 @@ class RoadLogicUiTest {
             if (predicate()) return true
             SystemClock.sleep(100)
         }
-        throw AssertionError(message)
+        val labels = mutableListOf<String>()
+        findNode { node ->
+            node.text?.toString()?.takeIf { it.isNotBlank() }?.let(labels::add)
+            false
+        }
+        throw AssertionError("$message. Visible labels: ${labels.distinct()}")
     }
 
     /** A tiny Valhalla fixture served to the real HTTP client in the debug app. */

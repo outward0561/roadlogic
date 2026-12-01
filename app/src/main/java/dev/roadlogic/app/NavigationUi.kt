@@ -1,6 +1,5 @@
 package dev.roadlogic.app
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -43,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -75,7 +73,6 @@ import kotlinx.coroutines.delay
 @Composable
 fun RoutePreviewSheet(
     model: AppViewModel,
-    destination: Coordinates,
     destinationLabel: String,
     location: LocationFix?,
     units: DistanceUnits,
@@ -83,6 +80,8 @@ fun RoutePreviewSheet(
     onRequestLocation: () -> Unit,
     onChangeStart: () -> Unit,
     onStart: () -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     zoneWarnings: List<RoadZoneWarning>,
     maxDetailsHeight: Dp,
     modifier: Modifier = Modifier,
@@ -100,8 +99,6 @@ fun RoutePreviewSheet(
     val checking = routing || junctionPreview.checkingCrossings
     val gpsStart = canUseLocation && origin == null && location != null
     val expandedForInput = route == null
-    var expanded by rememberSaveable(destination.latitude, destination.longitude) { mutableStateOf(false) }
-    LaunchedEffect(error) { if (error != null) expanded = true }
     var simulationSpeed by rememberSaveable { mutableFloatStateOf(15f) }
     val showDetails = expanded || expandedForInput
     var dragDistance by remember { mutableFloatStateOf(0f) }
@@ -109,51 +106,57 @@ fun RoutePreviewSheet(
 
     Surface(modifier, shape = RoundedCornerShape(18.dp), shadowElevation = 5.dp, tonalElevation = 2.dp) {
         Column {
-            if (!expandedForInput) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .draggable(
-                            orientation = Orientation.Vertical,
-                            state = rememberDraggableState { dragDistance += it },
-                            onDragStarted = { dragDistance = 0f },
-                            onDragStopped = {
-                                if (dragDistance > dragThreshold) expanded = false
-                                else if (dragDistance < -dragThreshold) expanded = true
-                            },
-                        )
-                        .clickable(role = Role.Button) { expanded = !expanded }
-                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(if (expanded) "Hide route details" else "Show route details", style = MaterialTheme.typography.labelLarge)
-                    Text(if (expanded) "⌄" else "⌃", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, bottom = 12.dp, top = if (expandedForInput) 12.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.fillMaxWidth().draggable(
+                    orientation = Orientation.Vertical,
+                    state = rememberDraggableState { dragDistance += it },
+                    enabled = !expandedForInput,
+                    onDragStarted = { dragDistance = 0f },
+                    onDragStopped = {
+                        if (dragDistance > dragThreshold) onExpandedChange(false)
+                        else if (dragDistance < -dragThreshold) onExpandedChange(true)
+                    },
+                ),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(destinationLabel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (route != null) {
-                        Text(formatDuration(route.estimatedDurationSeconds), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        val eta = formatArrival(System.currentTimeMillis() + (route.estimatedDurationSeconds * 1_000).toLong())
-                        Text("${formatDistance(route.distanceMetres, units)} • Arrive $eta", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else if (checking) {
-                        Text("Calculating route…", style = MaterialTheme.typography.bodyMedium)
+                if (!expandedForInput) {
+                    TextButton(
+                        onClick = { onExpandedChange(!expanded) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (expanded) "Hide route details" else "Show route details", style = MaterialTheme.typography.labelLarge)
+                            Text(if (expanded) "⌄" else "⌃", Modifier.clearAndSetSemantics {})
+                        }
                     }
                 }
-                if (route != null && gpsStart) {
-                    Button(onClick = onStart, enabled = !checking) { Text("Start guidance") }
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, bottom = 12.dp, top = if (expandedForInput) 12.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(destinationLabel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (route != null) {
+                            Text(formatDuration(route.estimatedDurationSeconds), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            val eta = formatArrival(System.currentTimeMillis() + (route.estimatedDurationSeconds * 1_000).toLong())
+                            Text("${formatDistance(route.distanceMetres, units)} • Arrive $eta", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (checking) {
+                            Text("Calculating route…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (route != null && gpsStart) {
+                        Button(onClick = onStart, enabled = !checking) { Text("Start guidance") }
+                    }
                 }
             }
             if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!showDetails && zoneWarnings.isNotEmpty()) {
-                TextButton(onClick = { expanded = true }, modifier = Modifier.padding(start = 8.dp)) {
+                TextButton(onClick = { onExpandedChange(true) }, modifier = Modifier.padding(start = 8.dp)) {
                     Text("Enters ${zoneWarnings.first().name}", color = MaterialTheme.colorScheme.error)
                 }
             }
