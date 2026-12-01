@@ -26,7 +26,7 @@ fi
 mkdir -p "$output_dir"
 apk="RoadLogic-$version.apk"
 "$build_tools/apksigner" sign --ks "$key_store" --ks-key-alias "$key_alias" \
-    --ks-pass "file:$pass_file" --key-pass "file:$pass_file" \
+    --ks-pass "file:$pass_file" --v4-signing-enabled false \
     --out "$output_dir/$apk" "$source_apk"
 "$build_tools/apksigner" verify --print-certs "$output_dir/$apk"
 (

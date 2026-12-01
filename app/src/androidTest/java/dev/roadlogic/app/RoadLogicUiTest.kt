@@ -1,9 +1,16 @@
 package dev.roadlogic.app
 
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
+import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.roadlogic.app.voice.AndroidNavigationVoice
@@ -72,13 +79,15 @@ class RoadLogicUiTest {
                     click("Search destination")
                     enterCoordinates("52.487, -1.889")
                     click("Coordinates")
+                    await { findText("Show route details") != null || findText("Choose a different starting place") != null }
+                    if (findText("Show route details") != null) click("Show route details")
                     click("Choose a different starting place")
                     enterCoordinates("52.4862, -1.8904")
                     click("Coordinates")
-                    click("Show route details")
+                    swipe("Show route details", down = false)
                     awaitText("Hide route details")
                     awaitText("Use current location")
-                    click("Hide route details")
+                    swipe("Hide route details", down = true)
                     awaitText("Show route details")
                 }
             } finally {
@@ -89,27 +98,49 @@ class RoadLogicUiTest {
     }
 
     @Test
-    fun anInstalledOfflineVoiceCanCompleteAnUtterance() {
+    fun anInstalledOfflineVoiceCanSpeakWithTheScreenOff() {
         val voice = AndroidNavigationVoice(context)
+        val session = SystemClock.elapsedRealtimeNanos()
         try {
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
                 activity.onActivity { voice.prepare() }
                 await { !voice.catalogue.value.loading }
                 val installed = voice.catalogue.value.resolve(null)
                 assumeTrue("The emulator has no installed offline English voice", installed != null)
-                val finished = CountDownLatch(1)
-                val spoken = AtomicBoolean()
+                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.ACCESS_COARSE_LOCATION)
+                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.ACCESS_FINE_LOCATION)
                 activity.onActivity {
-                    assertTrue(voice.speak("Turn left.", installed?.id) { completed ->
-                        spoken.set(completed)
-                        finished.countDown()
-                    })
+                    val service = Intent(it, NavigationForegroundService::class.java)
+                        .putExtra(NavigationForegroundService.EXTRA_SESSION, session)
+                    ContextCompat.startForegroundService(it, service)
                 }
-                assertTrue("Offline synthesis did not complete", finished.await(18, TimeUnit.SECONDS))
-                assertTrue("The speech engine did not complete playback", spoken.get())
+                await("The GPS foreground service did not start") {
+                    NavigationForegroundService.state.value?.let { it.running && it.sessionId == session } == true
+                }
+                val power = context.getSystemService(PowerManager::class.java)
+                shell("input keyevent KEYCODE_SLEEP")
+                try {
+                    await("The emulator screen did not turn off") { !power.isInteractive }
+                    val finished = CountDownLatch(1)
+                    val spoken = AtomicBoolean()
+                    instrumentation.runOnMainSync {
+                        assertTrue(voice.speak("Turn left.", installed?.id) { completed ->
+                            spoken.set(completed)
+                            finished.countDown()
+                        })
+                    }
+                    assertTrue("Offline synthesis did not complete", finished.await(18, TimeUnit.SECONDS))
+                    assertTrue("The speech engine did not complete playback", spoken.get())
+                } finally {
+                    shell("input keyevent KEYCODE_WAKEUP")
+                    shell("wm dismiss-keyguard")
+                }
             }
         } finally {
-            instrumentation.runOnMainSync { voice.close() }
+            instrumentation.runOnMainSync {
+                voice.close()
+                context.stopService(Intent(context, NavigationForegroundService::class.java))
+            }
         }
     }
 
@@ -133,12 +164,34 @@ class RoadLogicUiTest {
 
     private fun awaitText(text: String) = await("Could not find $text") { findText(text) != null }
 
+    private fun swipe(label: String, down: Boolean) {
+        awaitText(label)
+        val bounds = Rect()
+        requireNotNull(findText(label)).getBoundsInScreen(bounds)
+        val distance = (80 * context.resources.displayMetrics.density).toInt()
+        val end = bounds.centerY() + if (down) distance else -distance
+        shell("input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} $end 350")
+    }
+
+    private fun shell(command: String) {
+        val result = instrumentation.uiAutomation.executeShellCommand(command)
+        ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes() }
+    }
+
     private fun findText(text: String) = findNode { it.text?.contains(text, ignoreCase = false) == true }
 
     private fun findNode(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        if (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS == 0) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+        }
         val pending = ArrayDeque<AccessibilityNodeInfo>()
-        pending.add(root)
+        automation.rootInActiveWindow?.takeIf { it.packageName == context.packageName }?.let(pending::addLast)
+        if (pending.isEmpty()) {
+            automation.windows.mapNotNull { it.root }.filter { it.packageName == context.packageName }.forEach(pending::addLast)
+        }
         while (pending.isNotEmpty()) {
             val current = pending.removeFirst()
             if (current.isVisibleToUser && predicate(current)) return current
