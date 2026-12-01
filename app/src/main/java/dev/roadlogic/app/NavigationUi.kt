@@ -1,12 +1,16 @@
 package dev.roadlogic.app
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,13 +21,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,9 +42,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,6 +60,7 @@ import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneWarningStage
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 import dev.roadlogic.app.routing.RouteManeuver
+import dev.roadlogic.app.routing.RoutePlan
 import dev.roadlogic.app.traffic.MatchedTrafficIncident
 import dev.roadlogic.app.traffic.RouteTrafficState
 import dev.roadlogic.app.traffic.TrafficDataConfidence
@@ -58,54 +73,158 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @Composable
-fun RoutePanel(
+fun RoutePreviewSheet(
     model: AppViewModel,
-    currentLocation: LocationFix?,
+    destination: Coordinates,
+    destinationLabel: String,
+    location: LocationFix?,
     units: DistanceUnits,
-    startGpsNavigation: () -> Unit,
-    stopGuidance: () -> Unit,
-    zoneWarnings: List<RoadZoneWarning> = emptyList(),
+    canUseLocation: Boolean,
+    onRequestLocation: () -> Unit,
+    onChangeStart: () -> Unit,
+    onStart: () -> Unit,
+    zoneWarnings: List<RoadZoneWarning>,
+    maxDetailsHeight: Dp,
+    modifier: Modifier = Modifier,
 ) {
-    val manualOrigin by model.manualOrigin.collectAsStateWithLifecycle()
+    val origin by model.manualOrigin.collectAsStateWithLifecycle()
+    val originLabel by model.manualOriginLabel.collectAsStateWithLifecycle()
     val bundle by model.routes.collectAsStateWithLifecycle()
     val selectedIndex by model.routeIndex.collectAsStateWithLifecycle()
     val routing by model.routing.collectAsStateWithLifecycle()
     val junctionPreview by model.junctionPreview.collectAsStateWithLifecycle()
     val error by model.routeError.collectAsStateWithLifecycle()
-    val navigationMode by model.navigationMode.collectAsStateWithLifecycle()
-    val progress by model.navigationProgress.collectAsStateWithLifecycle()
     val routeTraffic by model.routeTrafficState.collectAsStateWithLifecycle()
-    var showStartEntry by rememberSaveable { mutableStateOf(false) }
-    var startLatitude by rememberSaveable { mutableStateOf("") }
-    var startLongitude by rememberSaveable { mutableStateOf("") }
-    var invalidStart by rememberSaveable { mutableStateOf(false) }
+    val alternatives = bundle?.routes.orEmpty()
+    val route = alternatives.getOrNull(selectedIndex)
+    val checking = routing || junctionPreview.checkingCrossings
+    val gpsStart = canUseLocation && origin == null && location != null
+    val expandedForInput = route == null
+    var expanded by rememberSaveable(destination.latitude, destination.longitude) { mutableStateOf(false) }
+    LaunchedEffect(error) { if (error != null) expanded = true }
     var simulationSpeed by rememberSaveable { mutableFloatStateOf(15f) }
-    val route = bundle?.routes?.getOrNull(selectedIndex)
+    val showDetails = expanded || expandedForInput
+    var dragDistance by remember { mutableFloatStateOf(0f) }
+    val dragThreshold = with(LocalDensity.current) { 24.dp.toPx() }
 
-    if (manualOrigin != null) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Start: ${manualOrigin!!.display()}", modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = { model.setManualOrigin(null) }) { Text("Use GPS") }
+    Surface(modifier, shape = RoundedCornerShape(18.dp), shadowElevation = 5.dp, tonalElevation = 2.dp) {
+        Column {
+            if (!expandedForInput) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { dragDistance += it },
+                            onDragStarted = { dragDistance = 0f },
+                            onDragStopped = {
+                                if (dragDistance > dragThreshold) expanded = false
+                                else if (dragDistance < -dragThreshold) expanded = true
+                            },
+                        )
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (expanded) "Hide route details" else "Show route details", style = MaterialTheme.typography.labelLarge)
+                    Text(if (expanded) "⌄" else "⌃", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, bottom = 12.dp, top = if (expandedForInput) 12.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(destinationLabel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (route != null) {
+                        Text(formatDuration(route.estimatedDurationSeconds), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        val eta = formatArrival(System.currentTimeMillis() + (route.estimatedDurationSeconds * 1_000).toLong())
+                        Text("${formatDistance(route.distanceMetres, units)} • Arrive $eta", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (checking) {
+                        Text("Calculating route…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (route != null && gpsStart) {
+                    Button(onClick = onStart, enabled = !checking) { Text("Start guidance") }
+                }
+            }
+            if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!showDetails && zoneWarnings.isNotEmpty()) {
+                TextButton(onClick = { expanded = true }, modifier = Modifier.padding(start = 8.dp)) {
+                    Text("Enters ${zoneWarnings.first().name}", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (showDetails) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = maxDetailsHeight)
+                        .verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    if (alternatives.size > 1) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            alternatives.forEachIndexed { index, alternative ->
+                                FilterChip(
+                                    selected = index == selectedIndex,
+                                    enabled = !checking,
+                                    onClick = { model.selectRoute(index) },
+                                    label = {
+                                        Column(Modifier.padding(vertical = 5.dp)) {
+                                            Text("Route ${index + 1} • ${formatDuration(alternative.estimatedDurationSeconds)}")
+                                            alternative.signalDelay?.let {
+                                                Text("${it.junctionCount} signals • ${formatSignalWait(it.expectedSeconds)} estimated wait", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            alternative.crossTraffic?.takeIf { it.dataAvailable }?.let {
+                                                Text("${it.junctionCount} difficult crossings", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Text("From ${originLabel ?: origin?.display() ?: "current location"}", style = MaterialTheme.typography.titleSmall)
+                    if (origin != null) {
+                        TextButton(onClick = {
+                            model.setManualOrigin(null)
+                            if (!canUseLocation) onRequestLocation()
+                        }) { Text("Use current location") }
+                    } else if (!canUseLocation) {
+                        OutlinedButton(onClick = onRequestLocation) { Text("Use my location") }
+                    } else if (location == null) {
+                        Text("Waiting for location. You can choose a starting place to preview the route.")
+                    }
+                    TextButton(onClick = onChangeStart) { Text("Choose a different starting place") }
+                    if ((route == null || error != null) && (origin != null || location != null) && !checking) {
+                        OutlinedButton(onClick = { model.calculateRoute() }) { Text("Calculate route") }
+                    }
+                    if (route != null) RouteDetails(route, units, junctionPreview, routeTraffic, zoneWarnings)
+                    if (route != null && BuildConfig.DEBUG) {
+                        Text("Developer replay • ${(simulationSpeed * 2.23694f).roundToInt()} mph", style = MaterialTheme.typography.labelLarge)
+                        Slider(value = simulationSpeed, onValueChange = { simulationSpeed = it }, valueRange = 3f..30f)
+                        OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }, enabled = !checking) {
+                            Text("Simulate journey ×20")
+                        }
+                    }
+                    TextButton(onClick = model::clearDestination) { Text("Clear route") }
+                }
+            }
         }
-    } else if (currentLocation == null && !showStartEntry) {
-        Text("Set a starting point to preview a route without GPS.")
     }
-    if (manualOrigin == null) Text("Start: current location")
-    OutlinedButton(onClick = { model.searchForStart.value = true; model.updatePlaceSearchQuery("") }) { Text("Choose a different starting place") }
+}
 
-    if (currentLocation != null && (!currentLocation.accuracyMetres.isFinite() || currentLocation.accuracyMetres > 50f)) {
-        Text("GPS accuracy is low. Route progress is paused until the signal improves.", color = MaterialTheme.colorScheme.error)
-    }
-    if (routing) Text(if (navigationMode == NavigationMode.GPS) "Recalculating route…" else "Calculating route…")
-    if (error != null) {
-        Text(error!!, color = MaterialTheme.colorScheme.error)
-        if (route != null) OutlinedButton(onClick = { model.calculateRoute() }, enabled = !routing) { Text("Retry route calculation") }
-    }
-    if (route == null) {
-        Button(onClick = { model.calculateRoute() }, enabled = !routing) { Text("Calculate route") }
-        return
-    }
-
+@Composable
+private fun RouteDetails(
+    route: RoutePlan,
+    units: DistanceUnits,
+    junctionPreview: JunctionPreviewStatus,
+    routeTraffic: RouteTrafficState?,
+    zoneWarnings: List<RoadZoneWarning>,
+) {
     if (zoneWarnings.isNotEmpty()) {
         Column(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp)).padding(10.dp),
@@ -118,25 +237,16 @@ fun RoutePanel(
         }
     }
 
-    Text("${formatDistance(route.distanceMetres, units)} · ${formatDuration(route.estimatedDurationSeconds)}", style = MaterialTheme.typography.titleMedium)
-    if (navigationMode == NavigationMode.NONE) {
-        route.maneuvers.firstOrNull()?.takeIf { it.type in 1..3 }?.let {
-            Text(it.instruction, style = MaterialTheme.typography.bodyMedium)
-        }
+    route.maneuvers.firstOrNull()?.takeIf { it.type in 1..3 }?.let {
+        Text(it.instruction, style = MaterialTheme.typography.bodyMedium)
     }
     if (route.roadSpeedEstimate == null) {
         Text("Mapped speed data is unavailable for this route. Using Valhalla journey times.", style = MaterialTheme.typography.bodySmall)
     }
     route.roadSpeedEstimate?.let { estimate ->
-        val currentLimit = progress?.let { estimate.speedLimitAt(it.projectedDistanceAlongMetres) }
-        val firstLimit = estimate.segments.firstNotNullOfOrNull { it.speedLimitMetresPerSecond }
-        val shownLimit = currentLimit ?: if (progress == null) firstLimit else null
-        Text(
-            shownLimit?.let {
-                "${if (progress == null) "First mapped speed limit" else "Mapped speed limit"}: ${formatPostedSpeed(it, units)}"
-            } ?: "No mapped speed limit ${if (progress == null) "at the route start" else "on this road"}; using Valhalla timing there.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        estimate.segments.firstNotNullOfOrNull { it.speedLimitMetresPerSecond }?.let {
+            Text("First mapped speed limit • ${formatPostedSpeed(it, units)}", style = MaterialTheme.typography.bodyMedium)
+        }
         Text(
             "OSM speed limits mapped on ${"%.0f".format(Locale.UK, estimate.speedLimitCoverage * 100)}% of this route",
             style = MaterialTheme.typography.bodySmall,
@@ -198,54 +308,7 @@ fun RoutePanel(
     if (route.signalDelay != null || route.crossTraffic?.dataAvailable == true) {
         junctionPreview.snapshotDate?.let { Text("UK junction data · $it", style = MaterialTheme.typography.labelSmall) }
     }
-    if (routeTraffic != null) TrafficReports(routeTraffic!!, route.id)
-    if ((bundle?.routes?.size ?: 0) > 1 && navigationMode == NavigationMode.NONE && !routing && !junctionPreview.checkingCrossings) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            bundle!!.routes.forEachIndexed { index, alternative ->
-                FilterChip(
-                    selected = index == selectedIndex,
-                    onClick = { model.selectRoute(index) },
-                    label = {
-                        Column {
-                            Text("Route ${index + 1} · ${formatDuration(alternative.estimatedDurationSeconds)}")
-                            alternative.roadSpeedEstimate?.let { estimate ->
-                                Text("${"%.0f".format(Locale.UK, estimate.speedLimitCoverage * 100)}% limits · ${estimate.bumpCount} calming features",
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                            alternative.signalDelay?.let {
-                                Text("${it.junctionCount} signals · ${formatSignalWait(it.expectedSeconds)} wait",
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                            alternative.crossTraffic?.takeIf { it.dataAvailable }?.let {
-                                Text("${it.junctionCount} busy-road crossings · ${formatSignalWait(it.expectedWaitSeconds)} wait · ${formatCrossTrafficDetour(it.detourFromStandardSeconds)}",
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    if (navigationMode == NavigationMode.NONE && progress?.completed != true) {
-        val canStart = !routing && !junctionPreview.checkingCrossings
-        if (currentLocation != null && manualOrigin == null) {
-            Button(onClick = startGpsNavigation, enabled = canStart) { Text("Start GPS guidance") }
-        }
-        if (BuildConfig.DEBUG) {
-            Text("Developer route replay · ${(simulationSpeed * 2.23694f).roundToInt()} mph")
-            Slider(value = simulationSpeed, onValueChange = { simulationSpeed = it }, valueRange = 3f..30f)
-            OutlinedButton(onClick = { model.startSimulation(simulationSpeed) }, enabled = canStart) { Text("Simulate journey ×20") }
-        }
-    } else {
-        if (progress?.completed == true) Text("Arrived at destination", style = MaterialTheme.typography.titleMedium)
-        else {
-            Text("${formatDistance(progress?.distanceRemainingMetres ?: route.distanceMetres, units)} remaining · ${formatDuration(progress?.durationRemainingSeconds ?: route.estimatedDurationSeconds)}")
-            Text("ETA ${formatArrival(progress?.estimatedArrivalMillis ?: System.currentTimeMillis())}")
-        }
-        if (progress?.offRoute == true) Text("Off route · recalculating", color = MaterialTheme.colorScheme.error)
-        OutlinedButton(onClick = if (navigationMode == NavigationMode.GPS) stopGuidance else model::stopNavigation) { Text("Stop guidance") }
-    }
+    if (routeTraffic != null) TrafficReports(routeTraffic, route.id)
 }
 
 @Composable
@@ -306,35 +369,105 @@ private fun TrafficReportRow(match: MatchedTrafficIncident, onAlternate: Boolean
 }
 
 @Composable
-fun NavigationBanner(progress: NavigationProgress, units: DistanceUnits, laneTiming: AdaptiveLaneGuidanceState?) {
-    val maneuver = progress.nextManeuver
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ManeuverSymbol(maneuver)
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(maneuver?.instruction ?: "Arrive at destination", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                progress.distanceToManeuverMetres?.let { Text("In ${formatDistance(it, units)}", style = MaterialTheme.typography.bodyMedium) }
+fun NavigationBanner(
+    progress: NavigationProgress?,
+    units: DistanceUnits,
+    laneTiming: AdaptiveLaneGuidanceState?,
+    status: String?,
+    modifier: Modifier = Modifier,
+) {
+    val maneuver = progress?.nextManeuver
+    Surface(modifier, shape = RoundedCornerShape(18.dp), shadowElevation = 5.dp, tonalElevation = 2.dp) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (progress != null && !progress.completed) ManeuverSymbol(maneuver)
+                Column(Modifier.weight(1f)) {
+                    if (progress?.completed != true) {
+                        progress?.distanceToManeuverMetres?.let {
+                            Text(formatDistance(it, units), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        when {
+                            progress?.completed == true -> "Arrived at destination"
+                            progress == null -> "Finding your position"
+                            else -> maneuver?.instruction ?: "Continue to your destination"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+            if (progress?.completed != true && laneTiming?.showLanes == true) {
+                maneuver?.laneGuidance?.takeIf { it.confidence != LaneConfidence.LOW }?.let {
+                    LaneGuidanceDiagram(it, laneTiming.stage, laneTiming.diagramScale)
+                }
             }
         }
-        if (laneTiming?.showLanes == true) {
-            maneuver?.laneGuidance?.takeIf { it.confidence != LaneConfidence.LOW }?.let {
-                LaneGuidanceDiagram(it, laneTiming.stage, laneTiming.diagramScale)
+    }
+}
+
+@Composable
+fun DrivingSummary(
+    progress: NavigationProgress?,
+    fix: LocationFix?,
+    units: DistanceUnits,
+    mode: NavigationMode,
+    speechEnabled: Boolean,
+    onMute: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(modifier, shape = RoundedCornerShape(18.dp), shadowElevation = 5.dp, tonalElevation = 2.dp) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (progress?.completed != true) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val usableLocation = fix != null && fix.accuracyMetres in 0f..50f
+                    val speed = fix?.speedMetresPerSecond?.takeIf {
+                        usableLocation && it.isFinite() && it >= 0f && (fix.speedAccuracyMetresPerSecond ?: 0f) in 0f..5f
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (speed == null) "Speed unavailable" else formatPostedSpeed(speed.toDouble(), units),
+                            style = if (speed == null) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleLarge,
+                        )
+                        if (mode == NavigationMode.SIMULATION) Text("Route replay", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (usableLocation && progress?.offRoute == false) {
+                        progress.speedLimitMetresPerSecond?.let { limit -> SpeedLimitSign(limit, units) }
+                    }
+                    progress?.let {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(formatDuration(it.durationRemainingSeconds), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("${formatDistance(it.distanceRemainingMetres, units)} • Arrive ${formatArrival(it.estimatedArrivalMillis)}",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (mode == NavigationMode.GPS && progress?.completed != true) {
+                    TextButton(onClick = onMute) { Text(if (speechEnabled) "Mute voice" else "Unmute voice") }
+                }
+                TextButton(onClick = onStop) { Text(if (progress?.completed == true) "Done" else "End guidance") }
             }
         }
-        progress.speedLimitMetresPerSecond?.let { limit ->
-            val label = formatPostedSpeed(limit, units)
-            Box(
-                Modifier.size(52.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .border(3.dp, Color(0xFFD52B2B), CircleShape)
-                    .semantics { contentDescription = "Mapped speed limit $label" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label.substringBefore(' '), color = Color.Black, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-        }
+    }
+}
+
+@Composable
+private fun SpeedLimitSign(limit: Double, units: DistanceUnits) {
+    val label = formatPostedSpeed(limit, units)
+    Box(
+        Modifier.size(50.dp)
+            .clip(CircleShape)
+            .background(Color.White)
+            .border(3.dp, Color(0xFFD52B2B), CircleShape)
+            .clearAndSetSemantics { contentDescription = "Mapped speed limit $label" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label.substringBefore(' '), color = Color.Black, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -351,7 +484,7 @@ private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarni
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val diagramScale = scale.coerceIn(0.75, 1.5).toFloat()
             guidance.lanes.forEachIndexed { index, lane ->
                 val recommended = guidance.confidence == LaneConfidence.HIGH && lane.active == true && lane.valid == true
@@ -401,7 +534,12 @@ private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarni
 @Composable
 private fun ManeuverSymbol(maneuver: RouteManeuver?) {
     if (maneuver?.isRoundabout == true) {
-        Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(54.dp).clearAndSetSemantics {
+                contentDescription = maneuver.roundaboutExitNumber?.let { "Roundabout, exit $it" } ?: "Roundabout"
+            },
+            contentAlignment = Alignment.Center,
+        ) {
             Text("↻", fontSize = 48.sp, color = MaterialTheme.colorScheme.primary)
             maneuver.roundaboutExitNumber?.let { exit ->
                 Text(exit.toString(), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -410,13 +548,13 @@ private fun ManeuverSymbol(maneuver: RouteManeuver?) {
         return
     }
     val symbol = when (maneuver?.type) {
-        9, 10, 11, 18, 20, 23, 27 -> "↱"
+        9, 10, 11, 18, 20, 23 -> "↱"
         14, 15, 16, 19, 21, 24 -> "↰"
         12, 13 -> "↶"
         4, 5, 6 -> "◎"
         else -> "↑"
     }
-    Text(symbol, fontSize = 44.sp, color = MaterialTheme.colorScheme.primary)
+    Text(symbol, Modifier.clearAndSetSemantics {}, fontSize = 44.sp, color = MaterialTheme.colorScheme.primary)
 }
 
 fun formatDistance(metres: Double, units: DistanceUnits): String = if (units == DistanceUnits.IMPERIAL) {

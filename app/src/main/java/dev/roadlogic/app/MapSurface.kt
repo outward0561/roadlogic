@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -72,9 +73,11 @@ fun MapSurface(
     signalsLoading: Boolean = false,
     onRetrySignals: () -> Unit = {},
     followNavigation: Boolean,
+    showSignalStatus: Boolean = true,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
     val context = LocalContext.current
+    val pixelsPerDp = LocalDensity.current.density
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapView = remember { MapView(context).apply { onCreate(null) } }
     val currentDestinationCallback by rememberUpdatedState(onDestinationSelected)
@@ -222,33 +225,44 @@ fun MapSurface(
     LaunchedEffect(map, route?.id) {
         if (route != null && !followNavigation) {
             val bounds = LatLngBounds.Builder().includes(route.points.map { LatLng(it.latitude, it.longitude) }).build()
-            mapView.post { map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 100), 700) }
+            mapView.post {
+                if (mapView.height <= 0 || mapView.width <= 0) return@post
+                val side = (28 * pixelsPerDp).toInt().coerceAtMost(mapView.width / 5)
+                val top = (100 * pixelsPerDp).toInt().coerceAtMost(mapView.height / 4)
+                val bottom = (190 * pixelsPerDp).toInt().coerceAtMost(mapView.height / 3)
+                map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom), 700)
+            }
         }
     }
 
-    val visibleSignalCount = signals.count { point ->
-        visibleBounds?.let { point.latitude in it.south..it.north && point.longitude in it.west..it.east } ?: false
+    val visibleSignalCount = remember(showSignalStatus, visibleBounds, signals) {
+        val bounds = visibleBounds
+        if (!showSignalStatus || bounds == null) 0
+        else signals.count { it.latitude in bounds.south..bounds.north && it.longitude in bounds.west..bounds.east }
     }
     val fullCoverage = visibleBounds?.let { signalCoverage?.contains(it) } == true
     Box(modifier) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
-        Surface(
-            Modifier.align(Alignment.CenterEnd).padding(end = 12.dp).widthIn(max = 240.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-        ) {
-            Text(
-                when {
-                    signalStatus != null && signalsLoading -> signalStatus
-                    signalStatus != null -> "$signalStatus · tap to retry"
-                    signalsLoading -> "Loading mapped signals…"
-                    signals.isNotEmpty() && mapZoom < 12 -> "Mapped signals loaded · zoom in to see them"
-                    signalCoverage != null && !fullCoverage -> "$visibleSignalCount mapped signals · partial area; zoom in or pan for more"
-                    visibleSignalCount > 0 -> "$visibleSignalCount mapped signal locations · not live"
-                    else -> if (fullCoverage) "No OSM signals mapped in this area" else "No mapped signals loaded here · tap to retry"
-                },
-                Modifier.padding(8.dp).then(if (!signalsLoading) Modifier.clickable(onClick = onRetrySignals) else Modifier),
-                style = MaterialTheme.typography.labelSmall,
-            )
+        if (showSignalStatus) {
+            Surface(
+                Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 120.dp).widthIn(max = 230.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+            ) {
+                Text(
+                    when {
+                        signalStatus != null && signalsLoading -> signalStatus
+                        signalStatus != null -> "$signalStatus · tap to retry"
+                        signalsLoading -> "Loading mapped signals…"
+                        signals.isNotEmpty() && mapZoom < 12 -> "Zoom in to see mapped signals"
+                        signalCoverage != null && !fullCoverage -> "$visibleSignalCount signals mapped in part of this area"
+                        visibleSignalCount > 0 -> "$visibleSignalCount mapped signals"
+                        else -> if (fullCoverage) "No OSM signals mapped in this area" else "No mapped signals loaded here · tap to retry"
+                    },
+                    Modifier.then(if (!signalsLoading) Modifier.clickable(onClick = onRetrySignals) else Modifier).padding(8.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
         }
     }
 }

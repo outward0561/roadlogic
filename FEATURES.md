@@ -10,6 +10,9 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
 | UK place, address, and postcode search through public Photon and Postcodes.io | Implemented, unverified | Provider and HTTP tests pass; on-device selection still needs validation; no local server is required |
 | Dark/light/system settings | Implemented, unverified | Persistence and UI check pending |
+| Map-first UI and collapsible route preview | Implemented, unverified | Instrumentation covers selecting a start and destination and expanding and collapsing the route sheet. |
+| Spoken GPS directions and voice selection | Implemented, unverified | Unit tests cover timing, deduplication, fallback and saved voice resolution. Device playback and screen-off guidance require verification. |
+| Signed private APK release | In progress | Local signing and a GitHub Actions publication workflow are available. |
 | Valhalla HTTP routing and alternatives | Tested | Live Valhalla 3.9.1 test passed with Fastest, Balanced, Main Roads, and `auto_shorter` profiles |
 | Route display, GPS progress, and simulation UI | Implemented, unverified | APK builds; device UI check pending |
 | Screen-off navigation service | Implemented, unverified | Foreground location service and notification are in place; device validation pending |

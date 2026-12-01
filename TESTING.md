@@ -1,5 +1,7 @@
 # Testing
 
+The RoadLogic 1.0 checks cover speed-dependent speech timing, duplicate prompts, inaccurate fixes, spoken Valhalla fields and offline voice selection. The Android suite exercises saved speech settings and planning from a selected starting place against a local Valhalla fixture. The playback test uses an installed offline English voice when the emulator provides one. The **Android release** workflow installs the actual signed APK on Android 16 before publication.
+
 ## UK route junction snapshot (0.1.10)
 
 The national Geofabrik input matched the publisher's checksum. The 27 November 2026 output contains 1,757,415 indexed nodes across 719 tiles. All tile hashes, schema versions and SQLite integrity checks passed. The output had no incomplete anchors. The compressed SQLite assets occupy 300,088,373 bytes. The importer produced identical output on repeated runs of a small PBF fixture and preserved direction tags and connected way IDs.

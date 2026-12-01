@@ -1,0 +1,206 @@
+package dev.roadlogic.app
+
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.roadlogic.app.voice.AndroidNavigationVoice
+import dev.roadlogic.app.voice.VoiceId
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class RoadLogicUiTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    @Test
+    fun voiceSettingsAreReachableAndTheSavedChoiceSurvivesReopen() {
+        val settings = SettingsRepository(context)
+        val previous = runBlocking { settings.settings.first() }
+        try {
+            val voice = VoiceId("dev.roadlogic.test", "en-gb-test")
+            runBlocking {
+                settings.setSpokenInstructions(true)
+                settings.setVoice(voice)
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                click("Settings")
+                awaitText("Test voice")
+                click("Spoken directions")
+                await { !runBlocking { SettingsRepository(context).settings.first().spokenInstructions } }
+                val reopened = runBlocking { SettingsRepository(context).settings.first() }
+                assertFalse(reopened.spokenInstructions)
+                assertEquals(voice, reopened.voice)
+                click("Back")
+                awaitText("Search destination")
+            }
+        } finally {
+            runBlocking {
+                settings.setSpokenInstructions(previous.spokenInstructions)
+                settings.setVoice(previous.voice)
+            }
+        }
+    }
+
+    @Test
+    fun plansFromAChosenStartingPlaceAndCanCollapseRouteDetails() {
+        val settings = SettingsRepository(context)
+        val previousUrl = runBlocking { settings.settings.first().routingServerUrl }
+        val junctions = context.getSharedPreferences("junction_preferences", 0)
+        val previousSignals = junctions.getBoolean("enabled", true)
+        val previousCrossings = junctions.getBoolean("avoidCrossTraffic", true)
+        LocalRouter().use { router ->
+            try {
+                runBlocking { settings.setRoutingServerUrl(router.url) }
+                junctions.edit().putBoolean("enabled", false).putBoolean("avoidCrossTraffic", false).commit()
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    click("Search destination")
+                    enterCoordinates("52.487, -1.889")
+                    click("Coordinates")
+                    click("Choose a different starting place")
+                    enterCoordinates("52.4862, -1.8904")
+                    click("Coordinates")
+                    click("Show route details")
+                    awaitText("Hide route details")
+                    awaitText("Use current location")
+                    click("Hide route details")
+                    awaitText("Show route details")
+                }
+            } finally {
+                runBlocking { settings.setRoutingServerUrl(previousUrl) }
+                junctions.edit().putBoolean("enabled", previousSignals).putBoolean("avoidCrossTraffic", previousCrossings).commit()
+            }
+        }
+    }
+
+    @Test
+    fun anInstalledOfflineVoiceCanCompleteAnUtterance() {
+        val voice = AndroidNavigationVoice(context)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity { voice.prepare() }
+                await { !voice.catalogue.value.loading }
+                val installed = voice.catalogue.value.resolve(null)
+                assumeTrue("The emulator has no installed offline English voice", installed != null)
+                val finished = CountDownLatch(1)
+                val spoken = AtomicBoolean()
+                activity.onActivity {
+                    assertTrue(voice.speak("Turn left.", installed?.id) { completed ->
+                        spoken.set(completed)
+                        finished.countDown()
+                    })
+                }
+                assertTrue("Offline synthesis did not complete", finished.await(18, TimeUnit.SECONDS))
+                assertTrue("The speech engine did not complete playback", spoken.get())
+            }
+        } finally {
+            instrumentation.runOnMainSync { voice.close() }
+        }
+    }
+
+    private fun enterCoordinates(value: String) {
+        assertTrue(await {
+            val field = findNode { it.isEditable }
+            field?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }) == true
+        })
+    }
+
+    private fun click(text: String) {
+        awaitText(text)
+        await("Could not activate $text") {
+            var node = findText(text)
+            while (node != null && !node.isClickable) node = node.parent
+            node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+    }
+
+    private fun awaitText(text: String) = await("Could not find $text") { findText(text) != null }
+
+    private fun findText(text: String) = findNode { it.text?.contains(text, ignoreCase = false) == true }
+
+    private fun findNode(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current.isVisibleToUser && predicate(current)) return current
+            for (index in 0 until current.childCount) {
+                current.getChild(index)?.let(pending::addLast)
+            }
+        }
+        return null
+    }
+
+    private fun await(message: String = "Timed out waiting for the app", predicate: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (predicate()) return true
+            SystemClock.sleep(100)
+        }
+        throw AssertionError(message)
+    }
+
+    /** A tiny Valhalla fixture served to the real HTTP client in the debug app. */
+    private class LocalRouter : AutoCloseable {
+        private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val url = "http://127.0.0.1:${server.localPort}"
+        private val json = """
+            {"trip":{"summary":{"length":0.2,"time":60},"legs":[{
+              "shape":"obobcB~dkrBwQ_Xg^o}@",
+              "maneuvers":[
+                {"type":1,"instruction":"Head north.","begin_shape_index":0,"length":0.05},
+                {"type":26,"instruction":"Take the third exit.","begin_shape_index":1,"length":0.15,"roundabout_exit_count":3}
+              ]
+            }]}}
+        """.trimIndent().toByteArray()
+
+        private val worker = thread(isDaemon = true, name = "valhalla-test-server") {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use {
+                    it.soTimeout = 5_000
+                    val request = it.getInputStream().bufferedReader()
+                    val path = request.readLine()
+                    var length = 0
+                    while (true) {
+                        val header = request.readLine() ?: break
+                        if (header.isEmpty()) break
+                        if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                            length = header.substringAfter(':').trim().toInt()
+                        }
+                    }
+                    repeat(length) { request.read() }
+                    val status = if (path?.contains(" /route") == true) "200 OK" else "404 Not Found"
+                    val header = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n"
+                    val response = it.getOutputStream()
+                    response.write(header.toByteArray())
+                    response.write(json)
+                    response.flush()
+                }
+            }
+        }
+
+        override fun close() {
+            server.close()
+            worker.join(5_000)
+        }
+    }
+}

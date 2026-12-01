@@ -29,6 +29,8 @@ class ValhallaRouteParserTest {
                 "legs": [{"shape": "$encodedShape", "maneuvers": [
                   {"type": 1, "instruction": "Head north.", "begin_shape_index": 0, "end_shape_index": 2, "time": 9.72, "length": 0.05},
                   {"type": 26, "instruction": "Enter the roundabout and take the third exit.", "begin_shape_index": 1, "length": 0.1, "roundabout_exit_count": 3,
+                   "verbal_pre_transition_instruction": "At the roundabout, use the third exit onto the A42.",
+                   "verbal_succinct_transition_instruction": "Take the third exit.",
                    "lanes": [
                      {"directions": ["left"], "valid": false, "active": false},
                      {"directions": ["straight", "slight right"], "valid": true, "active": true, "destination": "A42"}
@@ -44,6 +46,8 @@ class ValhallaRouteParserTest {
         assertEquals(2, routes.routes.size)
         assertEquals(200.0, routes.routes[0].distanceMetres, 0.001)
         assertEquals(3, routes.routes[0].maneuvers[1].roundaboutExitNumber)
+        assertEquals("At the roundabout, use the third exit onto the A42.", routes.routes[0].maneuvers[1].spokenInstruction)
+        assertEquals("Take the third exit.", routes.routes[0].maneuvers[1].succinctSpokenInstruction)
         assertEquals(2, routes.routes[0].maneuvers[0].endShapeIndex)
         assertEquals(9.72, routes.routes[0].maneuvers[0].durationSeconds!!, 0.001)
         val lanes = routes.routes[0].maneuvers[1].laneGuidance!!

@@ -1,6 +1,16 @@
 # RoadLogic — Project Meridian
 
-RoadLogic is a privacy-focused Android navigation app under development. **Project Meridian** is its internal code name. The current app displays an online MapLibre map, obtains location with permission, accepts map, coordinate, and online place-search destinations, calculates Valhalla routes, shows route alternatives, and tracks GPS or simulated progress with visual turn instructions. Lane diagrams appear when reliable lane data is present; speed-adaptive timing is implemented and under test. An optional TfL integration can show London disruption reports and closures while planning a route. DfT historic counts can inform cross-traffic estimates where mapped road and survey data match. Offline charging and clean-air zone outlines are also available. UK routes use a bundled OpenStreetMap speed-limit dataset on matched road segments and model mapped traffic-calming slowdowns; unmatched segments fall back to Valhalla maneuver timing. The app has no live traffic speeds or offline route calculation.
+RoadLogic is a privacy-focused Android navigation app. **Project Meridian** is its internal code name. Search by place, address, postcode, or map pin, then preview a Valhalla route from your current location or a different starting place. Swipe down on the route details to make more room for the map. During GPS guidance, RoadLogic displays the next manoeuvre, mapped lanes and speed limits where available, and the remaining journey. It uses bundled UK road data for speed limits, traffic calming, signal and crossing estimates, and charging zone outlines. Map tiles and route calculation need an internet connection.
+
+## Install
+
+Sign in to GitHub on your Android phone and download the APK from the [private RoadLogic releases page](https://github.com/outward0561/roadlogic/releases). Open the downloaded APK and follow Android’s install prompts. RoadLogic supports Android 10 and later.
+
+Android can install later releases over an existing installation signed with the same key. If an older debug build has a different signature, replacing it requires uninstalling that build first. Uninstalling clears the app’s local settings, recents, and caches.
+
+## Spoken directions
+
+Open **Settings → Voice guidance** to switch directions on or off, choose an installed English voice, or play a sample. New installs speak by default. Choose **Mute voice** during a drive to go silent. Speech uses Android’s offline voices and can continue while the screen is locked. If none are installed, add an offline English voice in Android’s text-to-speech settings. Visual directions remain available.
 
 ## Build
 
@@ -10,7 +20,9 @@ Install JDK 17 or newer and the Android SDK platform 36 and Build Tools 36.0.0. 
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successful build. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. An internet connection is needed for map tiles and the current Valhalla router. The GitHub Actions workflow runs the same build and uploads the APK as an artifact.
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successful build. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds the same APK and runs Android 10 regression tests and Android 16 UI and voice tests.
+
+For signed releases, use the same password-protected PKCS12 key for each update. Keep a secure backup under the repository owner’s control. The manual **Android release** workflow uses `ROADLOGIC_RELEASE_KEYSTORE_B64` and `ROADLOGIC_RELEASE_PASSWORD` and signs with the `roadlogic-release` alias. To sign locally after the tests pass, run `./gradlew assembleRelease`, set `ROADLOGIC_RELEASE_KEYSTORE` and `ROADLOGIC_RELEASE_PASSWORD_FILE` to the private files, and run `bash tools/sign-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk release`. The script checks alignment and the APK signature and produces a SHA-256 checksum for the release.
 
 ## Local routing development
 

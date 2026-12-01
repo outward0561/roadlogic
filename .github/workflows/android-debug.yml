@@ -49,7 +49,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android regression tests
+      - name: Android 10 regression tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -58,6 +58,19 @@ jobs:
           disk-size: 4096M
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.liveOsm=${{ inputs.live_osm || 'false' }}
+      - name: Save Android 10 results
+        run: |
+          mkdir -p app/build/roadlogic-android-results
+          mv app/build/outputs/androidTest-results/connected app/build/roadlogic-android-results/api29
+      - name: Android 16 UI and voice tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disk-size: 4096M
+          disable-animations: true
+          script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.roadlogic.app.RoadLogicUiTest
       - name: Verify APK and summarise tests
         run: |
           test -s app/build/outputs/apk/debug/app-debug.apk
@@ -87,7 +100,7 @@ jobs:
                       assert payload.read(2) == bytes([0x1f, 0x8b]), tile
               print(f"UK road-speed snapshot {roads['snapshot']}, {len(road_sizes)} tiles, {sum(road_sizes)} bytes")
           print(f"Debug APK {apk.stat().st_size} bytes")
-          for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
+          for label, pattern in [('JVM', 'app/build/test-results/testDebugUnitTest/TEST-*.xml'), ('Android 10', 'app/build/roadlogic-android-results/api29/**/*.xml'), ('Android 16', 'app/build/outputs/androidTest-results/connected/**/*.xml')]:
               roots = [ET.parse(p).getroot() for p in glob.glob(pattern, recursive=True)]
               print(label, {k: sum(int(r.get(k, 0)) for r in roots) for k in ['tests', 'failures', 'errors', 'skipped']})
           PYTEST
@@ -100,6 +113,7 @@ jobs:
             app/build/reports/tests/
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+            app/build/roadlogic-android-results/
       - uses: actions/upload-artifact@v4
         with:
           name: roadlogic-debug-apk

@@ -258,6 +258,8 @@ object ValhallaRouteParser {
                     ?.also { require(it in points.indices && it >= maneuver.requireInt("begin_shape_index")) }
                     ?: maneuver.requireInt("begin_shape_index"),
                 durationSeconds = maneuver.doubleOrNull("time")?.takeIf { it.isFinite() && it >= 0.0 },
+                spokenInstruction = maneuver.textOrNull("verbal_pre_transition_instruction"),
+                succinctSpokenInstruction = maneuver.textOrNull("verbal_succinct_transition_instruction"),
             )
         } ?: emptyList()
         return RoutePlan(

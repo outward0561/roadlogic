@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+- Map-first search, a collapsible route preview, a dedicated driving view, and grouped settings.
+- Spoken GPS directions, installed offline voice selection, a voice sample, and a driving mute control.
+- Signed private GitHub release packaging with install instructions and SHA-256 verification.
+
 ## 0.1.16 — Fix memory exhaustion on long routes
 
 - Load road speeds and traffic calming near the candidate route. Keep the decoded road graph and its matching index within explicit memory budgets.

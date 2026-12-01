@@ -16,6 +16,8 @@ data class RouteManeuver(
     val streetNames: List<String> = emptyList(),
     val endShapeIndex: Int = beginShapeIndex,
     val durationSeconds: Double? = null,
+    val spokenInstruction: String? = null,
+    val succinctSpokenInstruction: String? = null,
 ) {
     val isRoundabout: Boolean get() = type == 26
 }

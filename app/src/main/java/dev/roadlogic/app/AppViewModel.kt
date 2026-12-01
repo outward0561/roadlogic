@@ -1,7 +1,9 @@
 package dev.roadlogic.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -35,14 +37,18 @@ import dev.roadlogic.app.zones.RoadZoneData
 import dev.roadlogic.app.zones.RoadZoneMatcher
 import dev.roadlogic.app.zones.RoadZoneRepository
 import dev.roadlogic.app.speed.BundledRoadAttributesRepository
+import dev.roadlogic.app.voice.AndroidNavigationVoice
+import dev.roadlogic.app.voice.SpokenDirections
+import dev.roadlogic.app.voice.VoiceId
+import dev.roadlogic.app.voice.isUsableGuidanceFix
+import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -55,7 +61,7 @@ data class JunctionPreviewStatus(
     val checkingCrossings: Boolean = false,
 )
 
-class AppViewModel(context: Context) : ViewModel() {
+class AppViewModel(private val context: Context) : ViewModel() {
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
@@ -112,6 +118,14 @@ class AppViewModel(context: Context) : ViewModel() {
 
     private val locationRepository = LocationRepository.getInstance(context)
     private val settingsRepository = SettingsRepository(context)
+    private val mutableSettings = MutableStateFlow(AppSettings())
+    private val voice = AndroidNavigationVoice(context)
+    private val spokenDirections = SpokenDirections()
+    private var settingsLoaded = false
+    private var speechMuted = false
+    private var gpsSessionId: Long? = null
+    private var foregroundLocationEnabled = false
+    private var arrivalJob: Job? = null
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
     private val mutableDestination = MutableStateFlow<Coordinates?>(null)
     val searchForStart = MutableStateFlow(false)
@@ -120,6 +134,7 @@ class AppViewModel(context: Context) : ViewModel() {
     private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces))
     private val mutableLocationAvailable = MutableStateFlow(true)
     private val mutableManualOrigin = MutableStateFlow<Coordinates?>(null)
+    private val mutableManualOriginLabel = MutableStateFlow<String?>(null)
     private val mutableRoutes = MutableStateFlow<RouteBundle?>(null)
     private val mutableRouteIndex = MutableStateFlow(0)
     private val mutableRouting = MutableStateFlow(false)
@@ -154,6 +169,7 @@ class AppViewModel(context: Context) : ViewModel() {
     val location = locationRepository.fix
     val locationAvailable = mutableLocationAvailable.asStateFlow()
     val manualOrigin = mutableManualOrigin.asStateFlow()
+    val manualOriginLabel = mutableManualOriginLabel.asStateFlow()
     val routes = mutableRoutes.asStateFlow()
     val routeIndex = mutableRouteIndex.asStateFlow()
     val routing = mutableRouting.asStateFlow()
@@ -165,9 +181,42 @@ class AppViewModel(context: Context) : ViewModel() {
     val adaptiveLaneGuidance = mutableAdaptiveLaneGuidance.asStateFlow()
     val simulatedFix = mutableSimulatedFix.asStateFlow()
     val isGpsNavigationActive: Boolean get() = mutableNavigationMode.value == NavigationMode.GPS
-    val settings = settingsRepository.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+    val settings = mutableSettings.asStateFlow()
+    val voiceCatalogue = voice.catalogue
 
     init {
+        viewModelScope.launch {
+            settingsRepository.settings.catch { error ->
+                if (error !is IOException) throw error
+                emit(AppSettings(spokenInstructions = false))
+            }.collect { saved ->
+                settingsLoaded = true
+                mutableSettings.value = saved
+                if (saved.spokenInstructions) speakCurrentProgress()
+                else if (isGpsNavigationActive) voice.stop()
+            }
+        }
+        viewModelScope.launch {
+            voiceCatalogue.collect {
+                if (it.voices.isNotEmpty()) speakCurrentProgress()
+            }
+        }
+        viewModelScope.launch {
+            NavigationForegroundService.state.collect { service ->
+                if (service == null) return@collect
+                if (service.running && service.sessionId == gpsSessionId) {
+                    location.value?.let(::updateGpsProgress)
+                } else if (!service.running) {
+                    if (service.sessionId == gpsSessionId) {
+                        stopNavigation()
+                        if (service.startFailed) {
+                            mutableRouteError.value = "Could not start GPS guidance. Check location permissions and device location services."
+                        }
+                    }
+                    if (gpsSessionId == null && foregroundLocationEnabled) startLocation()
+                }
+            }
+        }
         viewModelScope.launch {
             runCatching { roadZoneRepository.loadBundled() }
                 .onSuccess { mutableRoadZoneData.value = it }
@@ -178,35 +227,13 @@ class AppViewModel(context: Context) : ViewModel() {
         viewModelScope.launch {
             location.collect { fix ->
                 if (fix != null && mutableDestination.value != null && mutableManualOrigin.value == null && mutableRoutes.value == null && !mutableRouting.value && mutableRouteError.value == null) calculateRoute(fix.coordinates)
-                if (fix != null && mutableNavigationMode.value == NavigationMode.GPS) {
-                    val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
-                    mutableNavigationProgress.value = progress
-                    if (progress != null && junctionSettings.value.let { it.enabled && it.learnWaits }) {
-                        val fixTime = fix.elapsedRealtimeMillis?.takeIf { SystemClock.elapsedRealtime() - it in 0..6_000 }
-                        signalWaitRecorder.update(
-                            travelledMetres = progress.projectedDistanceAlongMetres,
-                            matchErrorMetres = progress.distanceFromRouteMetres,
-                            accuracyMetres = fix.accuracyMetres,
-                            speed = fix.speedMetresPerSecond?.takeIf {
-                                (fix.speedAccuracyMetresPerSecond ?: 0f) in 0f..1.5f
-                            },
-                            fixTimeMillis = fixTime,
-                            wallTimeMillis = System.currentTimeMillis(),
-                        )?.let(signalWaitStore::add)
-                    }
-                    mutableAdaptiveLaneGuidance.value = progress?.let {
-                        calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
-                    }
-                    if (progress?.offRoute == true && !mutableRouting.value && SystemClock.elapsedRealtime() - lastRecalculationMillis > 30_000) {
-                        lastRecalculationMillis = SystemClock.elapsedRealtime()
-                        calculateRoute(fix.coordinates)
-                    }
-                }
+                if (fix != null && isGpsNavigationActive && guidanceServiceRunning()) updateGpsProgress(fix)
             }
         }
     }
 
     fun startLocation() {
+        foregroundLocationEnabled = true
         mutableLocationAvailable.value = locationRepository.start()
     }
 
@@ -233,9 +260,12 @@ class AppViewModel(context: Context) : ViewModel() {
         latestSignalBounds?.let(::loadSignalsForMap)
     }
 
-    fun stopLocation() = locationRepository.stop()
     fun stopLocationUnlessNavigating() {
-        if (mutableNavigationMode.value != NavigationMode.GPS) locationRepository.stop()
+        foregroundLocationEnabled = false
+        if (!isGpsNavigationActive) {
+            voice.stop()
+            locationRepository.stop()
+        }
     }
     fun selectDestination(coordinates: Coordinates) {
         stopNavigation()
@@ -262,6 +292,14 @@ class AppViewModel(context: Context) : ViewModel() {
         placeSearchJob?.cancel()
         val requestId = ++placeSearchRequestId
         val normalized = query.trim()
+        val parts = normalized.split(',', limit = 3)
+        val coordinates = if (parts.size == 2) Coordinates.parse(parts[0], parts[1]) else null
+        if (coordinates != null) {
+            mutablePlaceSearchState.value = DestinationSearchState.Results(
+                listOf(GeocodingResult(coordinates.display(), "Coordinates", coordinates)),
+            )
+            return
+        }
         if (normalized.length < PhotonGeocodingProvider.MIN_QUERY_LENGTH) {
             mutablePlaceSearchState.value = if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces)
             return
@@ -298,16 +336,17 @@ class AppViewModel(context: Context) : ViewModel() {
         updatePlaceSearchQuery("")
         if (searchForStart.value) {
             searchForStart.value = false
-            setManualOrigin(result.coordinates)
+            setManualOrigin(result.coordinates, result.title)
         } else {
             selectDestination(result.coordinates)
             mutableDestinationLabel.value = result.title
         }
     }
-    fun setManualOrigin(coordinates: Coordinates?) {
+    fun setManualOrigin(coordinates: Coordinates?, label: String? = null) {
         stopNavigation()
         cancelRoutePlanning()
         mutableManualOrigin.value = coordinates
+        mutableManualOriginLabel.value = label
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
         if (mutableDestination.value != null) calculateRoute()
@@ -361,6 +400,7 @@ class AppViewModel(context: Context) : ViewModel() {
         requestedJunctionSettings = junctionOptions
         requestedCrossTrafficSettings = crossTrafficOptions
         routingJob = viewModelScope.launch {
+            if (isGpsNavigationActive) voice.stop()
             mutableRouting.value = true
             mutableRouteError.value = null
             mutableRouteTrafficState.value = null
@@ -479,13 +519,7 @@ class AppViewModel(context: Context) : ViewModel() {
                 }
                 if (mutableNavigationMode.value == NavigationMode.GPS) {
                     startGpsProgress(bundle.routes[0])
-                    location.value?.let { fix ->
-                        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
-                        mutableNavigationProgress.value = progress
-                        mutableAdaptiveLaneGuidance.value = progress?.let {
-                            calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
-                        }
-                    }
+                    location.value?.let(::updateGpsProgress)
                 }
             } catch (exception: Exception) {
                 if (requestId == routeRequestId && exception !is kotlinx.coroutines.CancellationException) {
@@ -530,19 +564,98 @@ class AppViewModel(context: Context) : ViewModel() {
         finishPreviewForGuidance()
         stopNavigation()
         startGpsProgress(route)
+        val sessionId = SystemClock.elapsedRealtimeNanos()
+        gpsSessionId = sessionId
+        lastRecalculationMillis = 0L
         mutableNavigationMode.value = NavigationMode.GPS
         val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
         mutableNavigationProgress.value = progress
         mutableAdaptiveLaneGuidance.value = progress?.let {
             calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
         }
+        voice.prepare()
+        try {
+            val intent = Intent(context, NavigationForegroundService::class.java)
+                .putExtra(NavigationForegroundService.EXTRA_SESSION, sessionId)
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: IllegalStateException) {
+            stopNavigation()
+            mutableRouteError.value = "Open RoadLogic to start GPS guidance."
+            return false
+        } catch (_: SecurityException) {
+            stopNavigation()
+            mutableRouteError.value = "Allow location access to start GPS guidance."
+            return false
+        }
         return true
     }
 
     private fun startGpsProgress(route: dev.roadlogic.app.routing.RoutePlan) {
+        voice.stop()
+        spokenDirections.reset()
+        laneGuidanceController.reset()
         val routeTracker = RouteProgressTracker(route)
         tracker = routeTracker
         signalWaitRecorder.start(route.signalDelay?.waits.orEmpty(), routeTracker.geometryLengthMetres)
+    }
+
+    private fun guidanceServiceRunning() = NavigationForegroundService.state.value?.let {
+        it.running && it.sessionId == gpsSessionId
+    } == true
+
+    private fun canSpeak() = guidanceServiceRunning() && settingsLoaded &&
+        settings.value.spokenInstructions && !speechMuted && voiceCatalogue.value.voices.isNotEmpty()
+
+    private fun updateGpsProgress(fix: LocationFix) {
+        if (arrivalJob != null) return
+        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres) ?: return
+        val now = SystemClock.elapsedRealtime()
+        mutableNavigationProgress.value = progress
+        if (progress.completed && isUsableGuidanceFix(progress, fix, now)) {
+            if (canSpeak() && voice.speak("You have arrived at your destination.", settings.value.voice) { finishArrival() }) {
+                arrivalJob = viewModelScope.launch {
+                    delay(8_000)
+                    finishArrival()
+                }
+            } else finishArrival()
+            return
+        }
+        if (junctionSettings.value.let { it.enabled && it.learnWaits }) {
+            signalWaitRecorder.update(
+                travelledMetres = progress.projectedDistanceAlongMetres,
+                matchErrorMetres = progress.distanceFromRouteMetres,
+                accuracyMetres = fix.accuracyMetres,
+                speed = fix.speedMetresPerSecond?.takeIf { (fix.speedAccuracyMetresPerSecond ?: 0f) in 0f..1.5f },
+                fixTimeMillis = fix.elapsedRealtimeMillis?.takeIf { now - it in 0..6_000 },
+                wallTimeMillis = System.currentTimeMillis(),
+            )?.let(signalWaitStore::add)
+        }
+        mutableAdaptiveLaneGuidance.value = calculateAdaptiveLaneGuidance(
+            progress, fix.speedMetresPerSecond, fix.accuracyMetres,
+            settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond,
+        )
+        if (progress.offRoute) {
+            voice.stop()
+            if (!mutableRouting.value && now - lastRecalculationMillis > 30_000) {
+                lastRecalculationMillis = now
+                calculateRoute(fix.coordinates)
+            }
+        } else speakCurrentProgress()
+    }
+
+    private fun speakCurrentProgress() {
+        if (!canSpeak() || mutableRouting.value || arrivalJob != null) return
+        val progress = mutableNavigationProgress.value ?: return
+        val fix = location.value ?: return
+        spokenDirections.update(progress, fix, settings.value.units, SystemClock.elapsedRealtime())?.let {
+            voice.speak(it.text, settings.value.voice)
+        }
+    }
+
+    private fun finishArrival() {
+        val arrived = mutableNavigationProgress.value?.takeIf { it.completed } ?: return
+        stopNavigation()
+        mutableNavigationProgress.value = arrived
     }
 
     fun startSimulation(speedMetresPerSecond: Float) {
@@ -578,6 +691,16 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     fun stopNavigation() {
+        val sessionId = gpsSessionId
+        gpsSessionId = null
+        if (sessionId != null) {
+            context.stopService(Intent(context, NavigationForegroundService::class.java))
+            if (mutableRouting.value) cancelRoutePlanning()
+        }
+        arrivalJob?.cancel()
+        arrivalJob = null
+        voice.stop()
+        spokenDirections.reset()
         simulationJob?.cancel()
         simulationJob = null
         tracker = null
@@ -593,7 +716,25 @@ class AppViewModel(context: Context) : ViewModel() {
     fun setTheme(value: MapTheme) = viewModelScope.launch { settingsRepository.setTheme(value) }
     fun setUnits(value: DistanceUnits) = viewModelScope.launch { settingsRepository.setUnits(value) }
     fun setShowRoadZones(value: Boolean) = viewModelScope.launch { settingsRepository.setShowRoadZones(value) }
-    fun setSpokenInstructions(value: Boolean) = viewModelScope.launch { settingsRepository.setSpokenInstructions(value) }
+    fun setSpokenInstructions(value: Boolean) {
+        speechMuted = !value
+        if (!value) {
+            voice.stop()
+            if (arrivalJob != null) finishArrival()
+        }
+        viewModelScope.launch { settingsRepository.setSpokenInstructions(value) }
+    }
+    fun prepareVoices() = voice.prepare()
+    fun setVoice(value: VoiceId?) {
+        voice.stop()
+        viewModelScope.launch { settingsRepository.setVoice(value) }
+    }
+    fun previewVoice() = !isGpsNavigationActive && voice.speak(
+        "In two hundred yards, turn left at the roundabout.", settings.value.voice,
+    )
+    fun stopVoicePreview() {
+        if (!isGpsNavigationActive) voice.stop()
+    }
     fun setTrafficEnabled(value: Boolean) = viewModelScope.launch {
         settingsRepository.setTrafficEnabled(value)
         if (mutableDestination.value != null) {
@@ -641,7 +782,9 @@ class AppViewModel(context: Context) : ViewModel() {
     }
 
     override fun onCleared() {
-        if (mutableNavigationMode.value != NavigationMode.GPS) locationRepository.stop()
+        stopNavigation()
+        voice.close()
+        locationRepository.stop()
         simulationJob?.cancel()
         routingJob?.cancel()
         placeSearchJob?.cancel()

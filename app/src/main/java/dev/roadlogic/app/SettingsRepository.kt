@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.roadlogic.app.routing.RoutingMode
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.lanes.LaneGuidancePreferences
+import dev.roadlogic.app.voice.VoiceId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,7 +21,8 @@ enum class DistanceUnits { IMPERIAL, METRIC }
 data class AppSettings(
     val theme: MapTheme = MapTheme.DARK,
     val units: DistanceUnits = DistanceUnits.IMPERIAL,
-    val spokenInstructions: Boolean = false,
+    val spokenInstructions: Boolean = true,
+    val voice: VoiceId? = null,
     val trafficEnabled: Boolean = false,
     val showRoadZones: Boolean = true,
     val routingServerUrl: String = "https://valhalla1.openstreetmap.de",
@@ -33,6 +35,8 @@ class SettingsRepository(private val context: Context) {
     private val themeKey = stringPreferencesKey("theme")
     private val unitsKey = stringPreferencesKey("units")
     private val spokenKey = booleanPreferencesKey("spoken_instructions")
+    private val voiceEngineKey = stringPreferencesKey("voice_engine")
+    private val voiceNameKey = stringPreferencesKey("voice_name")
     private val trafficEnabledKey = booleanPreferencesKey("traffic_enabled")
     private val showRoadZonesKey = booleanPreferencesKey("show_road_zones")
     private val routingServerKey = stringPreferencesKey("routing_server_url")
@@ -56,7 +60,8 @@ class SettingsRepository(private val context: Context) {
         AppSettings(
             theme = values[themeKey]?.let { runCatching { MapTheme.valueOf(it) }.getOrNull() } ?: MapTheme.DARK,
             units = values[unitsKey]?.let { runCatching { DistanceUnits.valueOf(it) }.getOrNull() } ?: DistanceUnits.IMPERIAL,
-            spokenInstructions = values[spokenKey] ?: false,
+            spokenInstructions = values[spokenKey] ?: true,
+            voice = values[voiceEngineKey]?.let { engine -> values[voiceNameKey]?.let { VoiceId(engine, it) } },
             trafficEnabled = values[trafficEnabledKey] ?: false,
             showRoadZones = values[showRoadZonesKey] ?: true,
             routingServerUrl = values[routingServerKey]?.takeUnless { it.contains("10.0.2.2") || it.contains("localhost") } ?: "https://valhalla1.openstreetmap.de",
@@ -92,6 +97,18 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSpokenInstructions(enabled: Boolean) {
         context.settingsStore.edit { it[spokenKey] = enabled }
+    }
+
+    suspend fun setVoice(voice: VoiceId?) {
+        context.settingsStore.edit { settings ->
+            if (voice == null) {
+                settings.remove(voiceEngineKey)
+                settings.remove(voiceNameKey)
+            } else {
+                settings[voiceEngineKey] = voice.engine
+                settings[voiceNameKey] = voice.name
+            }
+        }
     }
 
     suspend fun setTrafficEnabled(enabled: Boolean) {
