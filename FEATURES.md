@@ -4,7 +4,7 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 
 | Feature | Status | Evidence or next step |
 | --- | --- | --- |
-| Android project and debug APK | Tested | The 1.0.0 build passed JVM and Android 10 and 16 emulator checks. [CI run and debug artifact](https://github.com/outward0561/roadlogic/actions/runs/46771077413) |
+| Android project and debug APK | Tested | The 1.0.1 build passed JVM and Android 10 and 16 emulator checks. [CI run and debug artifact](https://github.com/outward0561/roadlogic/actions/runs/47030831912) |
 | Online map rendering | Implemented, unverified | Device or emulator map-load check pending |
 | Foreground GPS and permission flow | Implemented, unverified | Device location check pending |
 | Destination map selection and coordinates | Implemented, unverified | Map UI check pending; three coordinate unit tests pass |
@@ -12,14 +12,16 @@ Status values: **Not started**, **In progress**, **Implemented, unverified**, **
 | Dark/light/system settings | Implemented, unverified | Persistence and UI check pending |
 | Map-first UI and collapsible route preview | Tested | Android 10 instrumentation verified route planning from a selected start and that the details collapse after a downward swipe. |
 | Spoken GPS directions and voice selection | Tested | Unit tests cover timing, duplicate suppression and voice fallback. Android 16 verified voice settings and offline playback with the screen off and the GPS foreground service running. [Emulator results](https://github.com/outward0561/roadlogic/actions/runs/46771077413) |
-| Signed private APK release | Tested | The signed 1.0.0 APK installed on Android 10 and planned a live Valhalla route between two UK postcodes. [Private release](https://github.com/outward0561/roadlogic/releases/tag/v1.0.0) |
+| Signed private APK release | Tested | The signed 1.0.1 candidate installed on Android 10 and planned a live Valhalla route between two UK postcodes. Its signing certificate matches 1.0.0. [Private 1.0.1 draft](https://github.com/outward0561/roadlogic/releases/tag/untagged-64929ed17aca1c5bf24e) |
 | Valhalla HTTP routing and alternatives | Tested | Live Valhalla 3.9.1 test passed with Fastest, Balanced, Main Roads, and `auto_shorter` profiles |
 | Route display, GPS progress, and simulation UI | Implemented, unverified | APK builds; device UI check pending |
+| Missed-turn detection and GPS route recovery | Tested | The JVM tests exercise course-aware detection, stale fixes and recovery selection. The Fordbridge replay checks that Valhalla can avoid an incoming approach without forcing a turn around at the junction. [Regression run](https://github.com/outward0561/roadlogic/actions/runs/47030831912) |
+| Tilted driving view, recentring and screen awake | Tested | Android 10 and 16 emulators checked the follow camera's pitch and heading, the recentre button and the screen-awake flag during a simulated drive. [Regression run](https://github.com/outward0561/roadlogic/actions/runs/47030831912) |
 | Screen-off navigation service | Implemented, unverified | Foreground location service and notification are in place; device validation pending |
 | Route profiles, explainable scoring, and route diversity | Tested | Eight scorer tests and live multi-profile Valhalla integration pass |
 | Traffic-aware reroute suggestions | Not started | Four-minute threshold helper exists; no live-speed detour proposals or suggestion/rejection UI |
-| Valhalla lane parsing and confidence handling | Tested | Parser unit test covers mapped lanes and confirms absent data remains absent |
-| Lane diagram in navigation banner | Implemented, unverified | Compiles; device rendering and real mapped-lane validation pending |
+| Valhalla lane parsing and confidence handling | Tested | Parser tests cover native direction and recommendation bit masks and missing data. A live Valhalla request returned mapped lanes at a UK roundabout. |
+| Lane diagram and roundabout exits in the navigation banner | Tested | The Android emulators checked lane advice and the roundabout exit number during a simulated drive. Lane recommendations depend on the router's mapped data. [Regression run](https://github.com/outward0561/roadlogic/actions/runs/47030831912) |
 | Adaptive speed-dependent lane timing | In progress | Nine unit scenarios pass; traffic prediction, full trace replay, and device validation remain |
 | TfL incident parsing, freshness and route matching | Tested | Deterministic tests cover active/expired records, freshness, road IDs, GeoJSON proximity and closure matching; live API endpoint manually returned data |
 | TfL disruption route UI and closure-aware ranking | Implemented, unverified | Optional by default, limited to TfL-listed London roads; on-device rendering and live closure route scenario need validation |

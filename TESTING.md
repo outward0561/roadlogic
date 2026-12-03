@@ -1,5 +1,13 @@
 # Testing
 
+## RoadLogic 1.0.1
+
+The debug APK built successfully. The regression run passed 149 JVM tests, 40 Android 10 tests and four Android 16 tests, with three skips and zero failures. Coverage includes missed-turn confirmation and recovery selection, the Fordbridge junction replay, native Valhalla lane masks, and a simulated drive that checks lane advice, roundabout exit information, the tilted follow camera, recentring and screen-awake behaviour. Physical driving remains unverified. [Regression results and debug APK](https://github.com/outward0561/roadlogic/actions/runs/47030831912)
+
+The signed 1.0.1 APK installed and launched on Android 10, resolved two UK postcodes and displayed a live Valhalla route. The APK uses the same signing certificate as 1.0.0. The private draft contains the 535,843,520-byte APK and its SHA-256 checksum. [Install check](https://github.com/outward0561/roadlogic/actions/runs/47030864591) · [RoadLogic 1.0.1](https://github.com/outward0561/roadlogic/releases/tag/untagged-64929ed17aca1c5bf24e)
+
+## RoadLogic 1.0.0
+
 The RoadLogic 1.0 checks cover speed-dependent speech timing, duplicate prompts, inaccurate fixes, spoken Valhalla fields and offline voice selection. The Android suite exercises saved speech settings and planning from a selected starting place against a local Valhalla fixture. The playback test uses an installed offline English voice when the emulator provides one. The **Android release** workflow installs the signed APK on the minimum supported Android version and exercises online UK postcode search and route preview.
 
 The signed 1.0.0 APK installed on Android 10. It resolved two public UK postcodes through the app and calculated a live Valhalla route. The verified 535,777,984-byte APK and its SHA-256 checksum are in the private release. [Release verification](https://github.com/outward0561/roadlogic/actions/runs/46771113387) · [RoadLogic 1.0.0](https://github.com/outward0561/roadlogic/releases/tag/v1.0.0)
