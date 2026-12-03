@@ -50,5 +50,5 @@ internal data class RouteDeparture(
 
 internal sealed interface RouteSearchHint {
     data class Departure(val direction: RouteDeparture) : RouteSearchHint
-    data class Through(val points: List<RouteThroughPoint>) : RouteSearchHint
+    data class AvoidApproach(val point: Coordinates) : RouteSearchHint
 }

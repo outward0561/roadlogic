@@ -3,11 +3,8 @@ package dev.roadlogic.app.junctions
 import com.google.gson.JsonObject
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.routing.RoutePlan
-import dev.roadlogic.app.routing.RouteThroughPoint
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 /** Matches signals to the route via a mapped vehicle approach, in travel order. */
 internal class OsmRouteJunctions(
@@ -268,7 +265,8 @@ internal class OsmRouteJunctions(
                 trafficSource = estimate.source,
                 confidence = if (estimate.hasMeasuredFlow) CrossTrafficConfidence.MAPPED_TOPOLOGY_WITH_FLOW_DATA
                     else CrossTrafficConfidence.MAPPED_ROAD_TOPOLOGY,
-                leftTurnExit = if (rightFromMinor) otherSide?.let { leftTurnExit(it, incomingVector) } else null,
+                avoidApproach = pointAlongArm(from.arm, AVOID_APPROACH_METRES, AVOID_APPROACH_METRES)
+                    ?.takeIf { point -> atNode > 10 && line.project(point, (atNode - 35).coerceAtLeast(0.0), atNode - 10) != null },
             )
             passages += passage
         }
@@ -293,17 +291,6 @@ internal class OsmRouteJunctions(
             }
             .filter { heading.dot(vectorOutward(it)) < OPPOSING_ARM_DOT }
             .minWithOrNull(compareBy<RoadArm> { it.way.id != road.id }.thenBy { heading.dot(vectorOutward(it)) })
-    }
-
-    private fun leftTurnExit(arm: RoadArm, incoming: Vector): RouteThroughPoint? {
-        if (incoming.cross(vectorOutward(arm)) <= MIN_TURN_CROSS) return null
-        val before = pointAlongArm(arm, THROUGH_SAMPLE_METRES - 4.0, THROUGH_SAMPLE_METRES - 4.0) ?: return null
-        val point = pointAlongArm(arm, THROUGH_SAMPLE_METRES, THROUGH_SAMPLE_METRES) ?: return null
-        val east = (point.longitude - before.longitude) * cos(Math.toRadians(point.latitude))
-        val north = point.latitude - before.latitude
-        if (east == 0.0 && north == 0.0) return null
-        val heading = Math.toDegrees(atan2(east, north)).roundToInt()
-        return RouteThroughPoint(point, Math.floorMod(heading, 360))
     }
 
     private fun roadHierarchy(roadClass: String): Int = when (roadClass) {
@@ -559,7 +546,7 @@ internal class OsmRouteJunctions(
         const val LATITUDE_TOLERANCE = MATCH_METRES / DEGREES_TO_METRES
         const val APPROACH_METRES = 20.0
         const val ARM_SAMPLE_METRES = 18.0
-        const val THROUGH_SAMPLE_METRES = 32.0
+        const val AVOID_APPROACH_METRES = 22.0
         const val MIN_ARM_SAMPLE_METRES = 8.0
         const val ARM_MATCH_RADIUS_METRES = 45.0
         const val SIGNAL_APPROACH_MAX_METRES = 45.0

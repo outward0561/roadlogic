@@ -35,7 +35,7 @@ fun isUsableGuidanceFix(progress: NavigationProgress, fix: LocationFix, nowMilli
     return nowMillis - fixTime in 0..6_000 &&
         fix.accuracyMetres.isFinite() && fix.accuracyMetres in 0f..50f &&
         progress.distanceFromRouteMetres <= maxOf(25.0, fix.accuracyMetres.toDouble()) &&
-        !progress.offRoute
+        !progress.offRoute && !progress.positionUncertain
 }
 
 /** Offers each spoken stage once. This state belongs to one GPS route, independent of the UI. */
@@ -59,6 +59,7 @@ class SpokenDirections {
         fix: LocationFix,
         units: DistanceUnits,
         nowMillis: Long,
+        laneAdviceEnabled: Boolean = true,
     ): SpokenPrompt? {
         if (!isUsableGuidanceFix(progress, fix, nowMillis) || progress.completed) return null
         val fixTime = fix.elapsedRealtimeMillis ?: return null
@@ -95,7 +96,8 @@ class SpokenDirections {
         } else instruction
         lastStage = stage
         lastPromptTime = nowMillis
-        return SpokenPrompt(stage, text)
+        val advice = if (stage == SpokenStage.PREPARATION && laneAdviceEnabled) maneuver.laneGuidance?.laneAdvice() else null
+        return SpokenPrompt(stage, if (advice == null) text else "${text.trimEnd('.')}. $advice")
     }
 }
 

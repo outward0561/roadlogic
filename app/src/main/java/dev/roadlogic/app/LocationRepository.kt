@@ -18,6 +18,7 @@ data class LocationFix(
     val bearingDegrees: Float?,
     val speedAccuracyMetresPerSecond: Float? = null,
     val elapsedRealtimeMillis: Long? = null,
+    val bearingAccuracyDegrees: Float? = null,
 )
 
 class LocationRepository(context: Context) {
@@ -28,13 +29,20 @@ class LocationRepository(context: Context) {
     private var listening = false
 
     private val listener = LocationListener { location: Location ->
+        val time = location.elapsedRealtimeNanos / 1_000_000
+        val previous = mutableFix.value
+        val age = previous?.elapsedRealtimeMillis?.let { time - it }
+        if (age != null && (age <= 0 ||
+                (age < 4_000 && location.provider != LocationManager.GPS_PROVIDER &&
+                    location.accuracy > previous.accuracyMetres + 12))) return@LocationListener
         mutableFix.value = LocationFix(
             Coordinates(location.latitude, location.longitude),
             location.accuracy,
             location.speed.takeIf { location.hasSpeed() },
             location.bearing.takeIf { location.hasBearing() },
             location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
-            location.elapsedRealtimeNanos / 1_000_000,
+            time,
+            location.bearingAccuracyDegrees.takeIf { location.hasBearingAccuracy() },
         )
     }
 

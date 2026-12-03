@@ -1,11 +1,13 @@
 package dev.roadlogic.app
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +20,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -47,6 +53,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,6 +77,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 @Composable
@@ -379,13 +390,13 @@ fun NavigationBanner(
     status: String?,
     modifier: Modifier = Modifier,
 ) {
-    val maneuver = progress?.nextManeuver
+    val maneuver = progress?.takeUnless { it.offRoute }?.nextManeuver
     Surface(modifier, shape = RoundedCornerShape(18.dp), shadowElevation = 5.dp, tonalElevation = 2.dp) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (progress != null && !progress.completed) ManeuverSymbol(maneuver)
+                if (maneuver != null) ManeuverSymbol(maneuver)
                 Column(Modifier.weight(1f)) {
-                    if (progress?.completed != true) {
+                    if (progress?.completed != true && progress?.offRoute != true) {
                         progress?.distanceToManeuverMetres?.let {
                             Text(formatDistance(it, units), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         }
@@ -393,6 +404,7 @@ fun NavigationBanner(
                     Text(
                         when {
                             progress?.completed == true -> "Arrived at destination"
+                            progress?.offRoute == true -> "Route recovery"
                             progress == null -> "Finding your position"
                             else -> maneuver?.instruction ?: "Continue to your destination"
                         },
@@ -402,7 +414,7 @@ fun NavigationBanner(
                     status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
-            if (progress?.completed != true && laneTiming?.showLanes == true) {
+            if (progress?.positionUncertain != true && progress?.completed != true && laneTiming?.showLanes == true) {
                 maneuver?.laneGuidance?.takeIf { it.confidence != LaneConfidence.LOW }?.let {
                     LaneGuidanceDiagram(it, laneTiming.stage, laneTiming.diagramScale)
                 }
@@ -478,17 +490,25 @@ private fun SpeedLimitSign(limit: Double, units: DistanceUnits) {
 private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarningStage, scale: Double) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            when {
+            guidance.laneAdvice()?.trimEnd('.') ?: when {
                 stage == LaneWarningStage.EARLY_PREVIEW -> "Lane preview"
-                stage == LaneWarningStage.FINAL -> "Final lane guidance"
                 guidance.confidence == LaneConfidence.HIGH -> "Recommended lanes"
-                else -> "Known permitted lanes"
+                else -> "Mapped lane markings"
             },
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
             val diagramScale = scale.coerceIn(0.75, 1.5).toFloat()
+            val gap = 3.dp
+            val targetWidth = when (stage) {
+                LaneWarningStage.EARLY_PREVIEW -> 48.dp
+                LaneWarningStage.FINAL -> 64.dp
+                else -> 58.dp
+            } * diagramScale
+            val laneWidth = ((maxWidth - gap * (guidance.lanes.size - 1)) / guidance.lanes.size)
+                .coerceIn(1.dp, targetWidth)
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             guidance.lanes.forEachIndexed { index, lane ->
                 val recommended = guidance.confidence == LaneConfidence.HIGH && lane.active == true && lane.valid == true
                 val permitted = lane.valid == true
@@ -503,16 +523,7 @@ private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarni
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val directions = lane.directions.joinToString(", ") { it.spokenLabel }
-                val laneWidth = when (stage) {
-                    LaneWarningStage.EARLY_PREVIEW -> 48.dp
-                    LaneWarningStage.FINAL -> 64.dp
-                    else -> 58.dp
-                } * diagramScale
-                val arrowSize = when (stage) {
-                    LaneWarningStage.EARLY_PREVIEW -> 19.sp
-                    LaneWarningStage.FINAL -> 27.sp
-                    else -> 22.sp
-                } * diagramScale
+                val arrowSize = ((laneWidth.value - 6) / (lane.directions.size * 0.9f)).coerceIn(11f, 27f).sp
                 Column(
                     Modifier.width(laneWidth)
                         .background(background, RoundedCornerShape(4.dp))
@@ -524,11 +535,12 @@ private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarni
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(lane.directions.joinToString(" ") { it.symbol }, color = foreground, fontSize = arrowSize, fontWeight = FontWeight.Bold)
+                    Text(lane.directions.joinToString("") { it.symbol }, color = foreground, fontSize = arrowSize, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     lane.destination?.let {
                         Text(it, color = foreground, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                     }
                 }
+            }
             }
         }
     }
@@ -537,15 +549,35 @@ private fun LaneGuidanceDiagram(guidance: ManeuverLaneGuidance, stage: LaneWarni
 @Composable
 private fun ManeuverSymbol(maneuver: RouteManeuver?) {
     if (maneuver?.isRoundabout == true) {
-        Box(
-            Modifier.size(54.dp).clearAndSetSemantics {
-                contentDescription = maneuver.roundaboutExitNumber?.let { "Roundabout, exit $it" } ?: "Roundabout"
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("↻", fontSize = 48.sp, color = MaterialTheme.colorScheme.primary)
-            maneuver.roundaboutExitNumber?.let { exit ->
-                Text(exit.toString(), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        val exit = maneuver.roundaboutExitNumber
+        val ringColor = MaterialTheme.colorScheme.primary
+        val textStyle = MaterialTheme.typography.titleMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = (if ((exit ?: 0) >= 10) 15f else 18f).div(LocalDensity.current.fontScale.coerceAtLeast(1f)).sp,
+            fontWeight = FontWeight.Bold,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        )
+        val measurer = rememberTextMeasurer()
+        val number = exit?.toString()?.let { measurer.measure(it, style = textStyle, maxLines = 1) }
+        Canvas(Modifier.size(54.dp).clearAndSetSemantics {
+            contentDescription = exit?.let { "Roundabout, exit $it" } ?: "Roundabout"
+        }) {
+            val radius = 19.dp.toPx()
+            val width = 3.dp.toPx()
+            val startAngle = 54f
+            val sweep = 302f
+            drawArc(ringColor, startAngle, sweep, useCenter = false,
+                topLeft = center - Offset(radius, radius), size = Size(radius * 2, radius * 2),
+                style = Stroke(width, cap = StrokeCap.Round))
+            val angle = Math.toRadians((startAngle + sweep).toDouble())
+            val outward = Offset(cos(angle).toFloat(), sin(angle).toFloat())
+            val tangent = Offset(-outward.y, outward.x)
+            val tip = center + outward * radius
+            val base = tip - tangent * 7.dp.toPx()
+            drawLine(ringColor, tip, base + outward * 4.5.dp.toPx(), width, StrokeCap.Round)
+            drawLine(ringColor, tip, base - outward * 4.5.dp.toPx(), width, StrokeCap.Round)
+            number?.let {
+                drawText(it, topLeft = center - Offset(it.size.width / 2f, it.size.height / 2f))
             }
         }
         return

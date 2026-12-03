@@ -1,7 +1,8 @@
 package dev.roadlogic.app.junctions
 
 import dev.roadlogic.app.routing.RoutePlan
-import dev.roadlogic.app.routing.RouteThroughPoint
+import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.routing.hasEarlyDoubleBack
 import dev.roadlogic.app.routing.RoutingPreferences
 import java.time.Instant
 import java.time.ZoneId
@@ -57,7 +58,8 @@ data class CrossTrafficPassage(
     val additionalSeconds: Double,
     val trafficSource: String,
     val confidence: CrossTrafficConfidence,
-    val leftTurnExit: RouteThroughPoint? = null,
+    /** A verified point on the inbound minor road before the junction. */
+    val avoidApproach: Coordinates? = null,
 )
 
 enum class CrossTrafficConfidence { MAPPED_ROAD_TOPOLOGY, MAPPED_TOPOLOGY_WITH_FLOW_DATA }
@@ -264,14 +266,17 @@ object CrossTrafficSelector {
             .thenByDescending { if (preferRoundabouts) roundaboutsByRoute[it.id] ?: 0 else 0 }
             .thenBy(::realisticDuration)
             .thenBy { it.distanceMetres }
-        val leastRisk = withinLimit.minWithOrNull(riskOrder) ?: baseline
+        val withoutReversals = withinLimit.filterNot(RoutePlan::hasEarlyDoubleBack)
+        val alternativesToCompare = withoutReversals.ifEmpty { withinLimit }
+        val leastRisk = alternativesToCompare.minWithOrNull(riskOrder) ?: baseline
         val baselineRisk = preferenceScore(baseline, roundaboutsByRoute, preferRoundabouts)
         val leastRiskScore = preferenceScore(leastRisk, roundaboutsByRoute, preferRoundabouts)
         val roundaboutPreferenceBreaksTie = preferRoundabouts &&
             (roundaboutsByRoute[leastRisk.id] ?: 0) > (roundaboutsByRoute[baseline.id] ?: 0) &&
             baselineRisk - leastRiskScore >= -1e-6
         val selected = if (baseline.id != leastRisk.id &&
-            (leastRisk.crossTraffic!!.junctionCount < baseline.crossTraffic!!.junctionCount ||
+            (baseline !in alternativesToCompare ||
+                leastRisk.crossTraffic!!.junctionCount < baseline.crossTraffic!!.junctionCount ||
                 baselineRisk - leastRiskScore >= MINIMUM_RISK_IMPROVEMENT_SECONDS || roundaboutPreferenceBreaksTie)
         ) {
             leastRisk
@@ -279,12 +284,14 @@ object CrossTrafficSelector {
 
         val selectedCrossings = selected.crossTraffic!!.junctionCount
         // All routes offered in the preview must meet the same crossing preference.
-        val alternatives = withinLimit.filter { it.id != selected.id && it.crossTraffic!!.junctionCount == selectedCrossings }
+        val alternatives = alternativesToCompare.filter { it.id != selected.id && it.crossTraffic!!.junctionCount == selectedCrossings }
         return (listOf(selected) + alternatives.sortedWith(riskOrder)).map { route ->
             val analysis = route.crossTraffic?.copy(detourFromStandardSeconds = realisticDuration(route) - baselineTime)
             val avoidedCrossings = (baseline.crossTraffic?.junctionCount ?: 0) - (route.crossTraffic?.junctionCount ?: 0)
             val addedRoundabouts = (roundaboutsByRoute[route.id] ?: 0) - (roundaboutsByRoute[baseline.id] ?: 0)
             route.copy(selectionReason = when {
+                route.id == selected.id && baseline !in alternativesToCompare ->
+                    "Recommended to avoid doubling back near the start, within your detour limit."
                 route.id == selected.id && route.id == baseline.id && (analysis?.junctionCount ?: 0) > 0 ->
                     "Standard route kept. No checked route reduced crossing risk within your ${settings.maximumExtraMinutes}-minute limit."
                 route.id == selected.id && route.id != baseline.id && avoidedCrossings > 0 ->

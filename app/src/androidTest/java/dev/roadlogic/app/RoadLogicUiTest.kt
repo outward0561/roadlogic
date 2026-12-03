@@ -8,8 +8,12 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
+import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +24,7 @@ import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -29,6 +34,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
 
 @RunWith(AndroidJUnit4::class)
 class RoadLogicUiTest {
@@ -95,6 +104,74 @@ class RoadLogicUiTest {
             } finally {
                 runBlocking { settings.setRoutingServerUrl(previousUrl) }
                 junctions.edit().putBoolean("enabled", previousSignals).putBoolean("avoidCrossTraffic", previousCrossings).commit()
+            }
+        }
+    }
+
+    @Test
+    fun drivingShowsLanesAndCentredRoundaboutExitAndKeepsTheDisplayAwake() {
+        val settings = SettingsRepository(context)
+        val previousUrl = runBlocking { settings.settings.first().routingServerUrl }
+        val junctions = context.getSharedPreferences("junction_preferences", 0)
+        val signals = junctions.getBoolean("enabled", true)
+        val crossings = junctions.getBoolean("avoidCrossTraffic", true)
+        LocalRouter(shape = "obobcB~dkrBkz@syA{}L?").use { router ->
+            try {
+                runBlocking { settings.setRoutingServerUrl(router.url) }
+                junctions.edit().putBoolean("enabled", false).putBoolean("avoidCrossTraffic", false).commit()
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    val map = AtomicReference<MapLibreMap>()
+                    lateinit var model: AppViewModel
+                    scenario.onActivity { activity ->
+                        model = ViewModelProvider(activity, AppViewModel.Factory(context))[AppViewModel::class.java]
+                    }
+                    await { model.settings.value.routingServerUrl == router.url }
+                    scenario.onActivity {
+                        model.setManualOrigin(Coordinates(52.4862, -1.8904))
+                        model.selectDestination(Coordinates(52.4943, -1.88895))
+                    }
+                    awaitText("Show route details")
+                    scenario.onActivity { requireNotNull(it.window.decorView.mapView()).getMapAsync(map::set) }
+                    await { map.get() != null }
+                    scenario.onActivity { model.startSimulation(2f) }
+                    await("Roundabout exit and active lane were not shown") {
+                        findNode { it.contentDescription?.contains("Roundabout, exit 3") == true } != null &&
+                            findText("Use the right lane") != null
+                    }
+                    await("The camera did not tilt and follow the route heading") {
+                        var driving = false
+                        scenario.onActivity {
+                            val camera = map.get().cameraPosition
+                            driving = camera.tilt > 40.0 && camera.bearing in 20.0..70.0
+                        }
+                        driving
+                    }
+                    scenario.onActivity {
+                        assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
+                        map.get().moveCamera(CameraUpdateFactory.newLatLng(LatLng(52.50, -1.86)))
+                    }
+                    val centre = requireNotNull(findNode { it.contentDescription?.contains("Recentre map") == true })
+                    assertTrue(centre.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    await("The camera did not return to the simulated vehicle") {
+                        var centred = false
+                        scenario.onActivity {
+                            val camera = map.get().cameraPosition
+                            centred = camera.tilt > 40 && camera.target!!.longitude in -1.892..-1.885
+                        }
+                        centred
+                    }
+                    scenario.onActivity { model.stopNavigation() }
+                    await("The keep-awake flag remained active after guidance ended") {
+                        var awake = true
+                        scenario.onActivity {
+                            awake = it.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+                        }
+                        !awake
+                    }
+                }
+            } finally {
+                runBlocking { settings.setRoutingServerUrl(previousUrl) }
+                junctions.edit().putBoolean("enabled", signals).putBoolean("avoidCrossTraffic", crossings).commit()
             }
         }
     }
@@ -222,15 +299,24 @@ class RoadLogicUiTest {
     }
 
     /** A tiny Valhalla fixture served to the real HTTP client in the debug app. */
-    private class LocalRouter : AutoCloseable {
+    private fun View.mapView(): MapView? {
+        if (this is MapView) return this
+        if (this is ViewGroup) {
+            for (index in 0 until childCount) getChildAt(index).mapView()?.let { return it }
+        }
+        return null
+    }
+
+    private class LocalRouter(shape: String = "obobcB~dkrBwQ_Xg^o}@") : AutoCloseable {
         private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${server.localPort}"
         private val json = """
             {"trip":{"summary":{"length":0.2,"time":60},"legs":[{
-              "shape":"obobcB~dkrBwQ_Xg^o}@",
+              "shape":"$shape",
               "maneuvers":[
                 {"type":1,"instruction":"Head north.","begin_shape_index":0,"length":0.05},
-                {"type":26,"instruction":"Take the third exit.","begin_shape_index":1,"length":0.15,"roundabout_exit_count":3}
+                {"type":26,"instruction":"Take the third exit.","begin_shape_index":1,"length":0.15,"roundabout_exit_count":3,
+                 "lanes":[{"directions":2},{"directions":64,"active":64}]}
               ]
             }]}}
         """.trimIndent().toByteArray()

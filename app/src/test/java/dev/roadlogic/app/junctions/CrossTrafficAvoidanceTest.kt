@@ -79,7 +79,7 @@ class CrossTrafficAvoidanceTest {
         assertEquals(CrossTrafficManoeuvre.STRAIGHT_ACROSS_BUSY_ROAD, analysis.passages.single().manoeuvre)
     }
 
-    @Test fun quietHoursStillIdentifyTheTwoLaneThroughRoadAndItsLeftExit() {
+    @Test fun quietHoursStillIdentifyTheTwoLaneThroughRoadAndItsInboundApproach() {
         val atNight = ZonedDateTime.of(2026, 11, 27, 23, 0, 0, 0, ZoneId.systemDefault()).toInstant().toEpochMilli()
         val data = network(mainClass = "tertiary", mainTags = ",\"lanes\":\"2\"")
         val analysis = data.analyseCrossTraffic(route("right", listOf(south, centre, east)), atMillis = atNight)
@@ -88,9 +88,9 @@ class CrossTrafficAvoidanceTest {
         assertEquals(CrossTrafficManoeuvre.RIGHT_FROM_MINOR, crossing.manoeuvre)
         assertTrue(crossing.expectedWaitSeconds in 0.0..4.0)
         assertEquals(0.0, crossing.additionalSeconds, 0.0)
-        val exit = requireNotNull(crossing.leftTurnExit)
-        assertEquals(270, exit.headingDegrees)
-        assertTrue(exit.coordinates.longitude in west.longitude..centre.longitude)
+        val approach = requireNotNull(crossing.avoidApproach)
+        assertEquals(centre.longitude, approach.longitude, 1e-8)
+        assertTrue(approach.latitude > south.latitude && approach.latitude < centre.latitude)
 
         val noContinuation = network(mainClass = "tertiary", mainTags = ",\"lanes\":\"2\"", mainNodes = "[2,3]")
         assertEquals(0, noContinuation.analyseCrossTraffic(
@@ -251,6 +251,17 @@ class CrossTrafficAvoidanceTest {
             CrossTrafficSettings(maximumExtraMinutes = 6),
         )
         assertEquals("base", ranked.first().id)
+    }
+
+    @Test fun prefersACleanRouteOverAForcedReturnWithinTheTimeLimit() {
+        val looping = route("loop", listOf(south, centre, west, centre, east))
+        val direct = route("direct", listOf(south, centre, east), 630.0)
+        val data = network()
+        val analyses = listOf(looping, direct).associate { it.id to data.analyseCrossTraffic(it, weekdayMorning()) }
+        val ranked = CrossTrafficSelector.rank(listOf(looping, direct), analyses, CrossTrafficSettings())
+        assertEquals("direct", ranked.first().id)
+        val far = direct.copy(durationSeconds = 1_500.0)
+        assertEquals("loop", CrossTrafficSelector.rank(listOf(looping, far), analyses, CrossTrafficSettings()).first().id)
     }
 
     @Test fun roundaboutAlternativeReplacesMappedRightTurnWithinTheDetourLimit() {

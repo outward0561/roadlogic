@@ -1,5 +1,8 @@
 # Lane guidance
 
+RoadLogic asks Valhalla for `turn_lanes` on route and recovery requests. Native responses encode markings, active directions and valid directions as bit masks. The driving banner shows mapped markings even when the router cannot recommend a specific lane. When Valhalla marks a lane active, RoadLogic highlights it and can include lane advice in the spoken preparation prompt.
+
+
 The route parser accepts lane arrays attached to Valhalla manoeuvres. It preserves each lane's directions, `valid` and `active` flags, and destination text when supplied. Unknown direction strings remain visible as unknown markers rather than being converted into a guessed turn.
 
 The navigation banner draws a lane for each returned lane record. A lane marked both active and valid is highlighted as recommended only when the maneuver-level data supports high confidence. Medium-confidence data shows known permitted lanes without a stronger recommendation. Missing data or low-confidence records leave the ordinary manoeuvre instruction in place. The route fixture from the live Andorra request has no lane arrays, so no lane diagram is inferred from geometry or roundabout exit number.

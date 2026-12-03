@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- Start route recovery after two fresh fixes confirm a missed turn. Use the vehicle’s course and check nearby mapped junctions before showing new directions.
+- Search for routes around difficult junction approaches and prefer options within the detour limit that avoid an early return along the same road.
+- Request native Valhalla lane markings and recommendations. Show the mapped lanes and speak verified lane advice while preparing for a manoeuvre.
+- Centre exit numbers in the roundabout symbol. Follow the vehicle with a tilted, heading-up map, add a recentre control and keep the display awake during guidance.
+
 ## 1.0.0
 
 - Map-first search, a collapsible route preview, a dedicated driving view, and grouped settings.

@@ -1,6 +1,8 @@
 package dev.roadlogic.app.routing
 
 import dev.roadlogic.app.Coordinates
+import dev.roadlogic.app.lanes.LaneConfidence
+import dev.roadlogic.app.lanes.LaneDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -9,6 +11,28 @@ import org.junit.Test
 
 class ValhallaRouteParserTest {
     private val encodedShape = "obobcB~dkrBwQ_Xg^o}@"
+
+    @Test fun readsValhallaBitMasksAndNumericActiveDirections() {
+        val payload = """
+            {"trip":{"summary":{"length":0.2,"time":60},"legs":[{
+              "shape":"$encodedShape","maneuvers":[
+                {"type":26,"instruction":"Take the third exit.","begin_shape_index":1,"length":0.1,
+                 "roundabout_exit_count":3,"lanes":[{"directions":10},{"directions":2},{"directions":64}]},
+                {"type":10,"instruction":"Turn right.","begin_shape_index":2,"length":0,
+                 "lanes":[{"directions":2},{"directions":66,"valid":64},{"directions":64,"active":64}]}
+              ]}]}}
+        """.trimIndent()
+        val maneuvers = ValhallaRouteParser.parse(payload).routes.single().maneuvers
+        val roundabout = maneuvers.first().laneGuidance!!
+        assertEquals(LaneConfidence.MEDIUM, roundabout.confidence)
+        assertEquals(listOf(LaneDirection.LEFT, LaneDirection.STRAIGHT), roundabout.lanes.first().directions)
+        assertEquals(emptySet<Int>(), roundabout.recommendedLaneIndices)
+        val rightTurn = maneuvers.last().laneGuidance!!
+        assertEquals(LaneConfidence.HIGH, rightTurn.confidence)
+        assertEquals(true, rightTurn.lanes[1].valid)
+        assertEquals(setOf(2), rightTurn.recommendedLaneIndices)
+        assertEquals("Use the right lane.", rightTurn.laneAdvice())
+    }
 
     @Test fun decodesSixDigitGeometry() {
         assertEquals(

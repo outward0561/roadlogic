@@ -28,6 +28,7 @@ import okhttp3.Response
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 class ValhallaRoutingEngine(
     private val baseUrl: String,
@@ -77,6 +78,7 @@ class ValhallaRoutingEngine(
         alternatives: Int,
         preferences: RoutingPreferences,
         hint: RouteSearchHint? = null,
+        heading: Double? = null,
     ): RouteBundle {
         val locations = JsonArray().apply {
             val departure = (hint as? RouteSearchHint.Departure)?.direction
@@ -90,19 +92,13 @@ class ValhallaRoutingEngine(
                     addProperty("radius", 5)
                     addProperty("search_cutoff", 12)
                     addProperty("node_snap_tolerance", 0)
+                } else if (heading != null) {
+                    addProperty("heading", Math.floorMod(heading.roundToInt(), 360))
+                    addProperty("heading_tolerance", 55)
+                    addProperty("radius", 30)
+                    addProperty("search_cutoff", 50)
                 }
             })
-            (hint as? RouteSearchHint.Through)?.points.orEmpty().forEach { through ->
-                add(JsonObject().apply {
-                    addProperty("lat", through.coordinates.latitude)
-                    addProperty("lon", through.coordinates.longitude)
-                    addProperty("type", "through")
-                    addProperty("heading", through.headingDegrees)
-                    addProperty("heading_tolerance", 35)
-                    addProperty("radius", 10)
-                    addProperty("search_cutoff", 25)
-                })
-            }
             add(JsonObject().apply { addProperty("lat", destination.latitude); addProperty("lon", destination.longitude) })
         }
         val profileSpec = profileSpec(profile, preferences)
@@ -116,6 +112,18 @@ class ValhallaRoutingEngine(
             add("locations", locations)
             addProperty("costing", profileSpec.costing)
             addProperty("alternates", alternatives)
+            addProperty("turn_lanes", true)
+            if (hint is RouteSearchHint.AvoidApproach) {
+                add("exclude_locations", JsonArray().apply {
+                    add(JsonObject().apply {
+                        addProperty("lat", hint.point.latitude)
+                        addProperty("lon", hint.point.longitude)
+                        addProperty("radius", 4)
+                        addProperty("search_cutoff", 8)
+                        addProperty("node_snap_tolerance", 0)
+                    })
+                })
+            }
             if (costingOptions.size() > 0) {
                 add("costing_options", JsonObject().apply { add(profileSpec.costing, costingOptions) })
             }
@@ -145,13 +153,36 @@ class ValhallaRoutingEngine(
         profile: RouteProfile,
         preferences: RoutingPreferences,
         hint: RouteSearchHint,
+        heading: Double? = null,
     ): RoutePlan? = withContext(Dispatchers.IO) {
         try {
-            requestRoute(origin, destination, profile, 0, preferences, hint).routes.first()
+            requestRoute(origin, destination, profile, 0, preferences, hint, heading).routes.first()
         } catch (failure: RouteHttpFailure) {
             // A start heading or through point may have no driveable path.
             if (failure.code == 400) null else throw failure
         }
+    }
+
+    internal suspend fun recover(
+        origin: Coordinates,
+        destination: Coordinates,
+        profile: RouteProfile,
+        preferences: RoutingPreferences,
+        heading: Double?,
+        alternatives: Boolean,
+    ): RouteBundle = withContext(Dispatchers.IO) {
+        val count = if (alternatives) 1 else 0
+        // A server can reject a heading-constrained snap. Verify the actual departure of
+        // the fallback candidates too, so GPS recovery won't tell the driver to turn back.
+        val result = try {
+            requestRoute(origin, destination, profile, count, preferences, heading = heading)
+        } catch (failure: RouteHttpFailure) {
+            if (heading == null || failure.code != 400) throw failure
+            requestRoute(origin, destination, profile, count, preferences)
+        }
+        val routes = result.routes.filter { it.leavesInDirection(heading) }
+        if (routes.isEmpty()) throw IOException("Waiting for a route in your direction of travel.")
+        RouteBundle(routes)
     }
 
     private suspend fun routePayload(request: Request): String = suspendCancellableCoroutine { continuation ->
@@ -161,7 +192,10 @@ class ValhallaRoutingEngine(
             override fun onResponse(call: Call, response: Response) {
                 val payload = runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw RouteHttpFailure(it.code)
+                        if (!it.isSuccessful) throw RouteHttpFailure(
+                            it.code,
+                            it.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 600),
+                        )
                         it.body?.string() ?: throw IOException("Routing server returned an empty response")
                     }
                 }
@@ -173,8 +207,6 @@ class ValhallaRoutingEngine(
             }
         })
     }
-
-    private class RouteHttpFailure(val code: Int) : IOException("Routing server error $code")
 
     private data class CostingProfile(val costing: String, val options: JsonObject)
 
@@ -225,6 +257,8 @@ class ValhallaRoutingEngine(
             .build()
     }
 }
+
+internal class RouteHttpFailure(val code: Int, val retryAfterSeconds: Long?) : IOException("Routing server error $code")
 
 object ValhallaRouteParser {
     fun parse(json: String, profile: RouteProfile = RouteProfile.FASTEST): RouteBundle {
@@ -288,28 +322,36 @@ object ValhallaRouteParser {
         if (laneJson.size() == 0) return null
         val lanes = laneJson.map { item ->
             val lane = item.asJsonObject
-            val directions = lane.getAsJsonArray("directions")?.mapNotNull { direction ->
-                direction.takeUnless { it.isJsonNull }?.asString?.let(LaneDirection::parse)
-            }.orEmpty().ifEmpty { listOf(LaneDirection.UNKNOWN) }
+            val markings = lane.get("directions")
+            val directions = when {
+                markings?.isJsonArray == true -> markings.asJsonArray.mapNotNull { direction ->
+                    direction.takeIf { it.isJsonPrimitive }?.asString?.let(LaneDirection::parse)
+                }
+                markings?.isJsonPrimitive == true -> markings.asString.toIntOrNull()
+                    ?.let(LaneDirection::fromValhallaMask).orEmpty()
+                else -> emptyList()
+            }.ifEmpty { listOf(LaneDirection.UNKNOWN) }
+            val active = lane.booleanOrDirectionMask("active")
             LaneRecommendation(
                 directions = directions,
-                valid = lane.booleanOrNull("valid"),
-                active = lane.booleanOrNull("active"),
+                valid = lane.booleanOrDirectionMask("valid") ?: active?.takeIf { it },
+                active = active,
                 destination = lane.textOrNull("destination") ?: lane.textOrNull("destinations"),
             )
         }
         val confidence = when {
             lanes.any { it.active == true && it.valid == true } -> LaneConfidence.HIGH
-            lanes.any { it.valid != null } -> LaneConfidence.MEDIUM
+            lanes.any { it.valid != null || it.directions.any { direction -> direction != LaneDirection.UNKNOWN } } -> LaneConfidence.MEDIUM
             else -> LaneConfidence.LOW
         }
         return ManeuverLaneGuidance(lanes, confidence)
     }
 
-    private fun JsonObject.booleanOrNull(key: String): Boolean? {
-        val value = get(key)?.takeUnless { it.isJsonNull } ?: return null
+    private fun JsonObject.booleanOrDirectionMask(key: String): Boolean? {
+        val value = get(key)?.takeIf { it.isJsonPrimitive } ?: return null
         val primitive = value.asJsonPrimitive
         if (primitive.isBoolean) return primitive.asBoolean
+        if (primitive.isNumber) return primitive.asString.toIntOrNull()?.let { LaneDirection.fromValhallaMask(it).isNotEmpty() }
         return primitive.asString.toBooleanStrictOrNull()
     }
 

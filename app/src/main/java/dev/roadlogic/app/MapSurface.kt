@@ -52,6 +52,8 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import kotlin.math.cos
+import kotlin.math.sin
 
 private const val ROUTE_SOURCE = "roadlogic-route"
 private const val ZONE_SOURCE = "roadlogic-zones"
@@ -73,6 +75,8 @@ fun MapSurface(
     signalsLoading: Boolean = false,
     onRetrySignals: () -> Unit = {},
     followNavigation: Boolean,
+    travelBearing: Double? = null,
+    recentreRequest: Int = 0,
     showSignalStatus: Boolean = true,
     onDestinationSelected: (Coordinates) -> Unit,
 ) {
@@ -87,6 +91,9 @@ fun MapSurface(
     var mapZoom by remember { mutableStateOf(11.0) }
     var visibleBounds by remember { mutableStateOf<OsmMapBounds?>(null) }
     var centeredOnLocation by remember { mutableStateOf(false) }
+    var following by remember { mutableStateOf(followNavigation) }
+    var movedByGesture by remember { mutableStateOf(false) }
+    var appliedRecentre by remember { mutableIntStateOf(recentreRequest) }
 
     DisposableEffect(mapView, lifecycle) {
         var started = false
@@ -119,6 +126,12 @@ fun MapSurface(
             readyMap.addOnMapLongClickListener { point ->
                 currentDestinationCallback(Coordinates(point.latitude, point.longitude))
                 true
+            }
+            readyMap.addOnCameraMoveStartedListener { reason ->
+                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    movedByGesture = true
+                    following = false
+                }
             }
             readyMap.addOnCameraIdleListener {
                 mapZoom = readyMap.cameraPosition.zoom
@@ -203,14 +216,50 @@ fun MapSurface(
             else source.setGeoJson("{\"type\":\"FeatureCollection\",\"features\":[]}")
         }
     }
-    LaunchedEffect(map, styleGeneration, location, followNavigation) {
+    LaunchedEffect(map, styleGeneration, location) {
         map?.style?.getSourceAs<GeoJsonSource>(LOCATION_SOURCE)?.let { source ->
             if (location != null) source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(location.coordinates.longitude, location.coordinates.latitude)))
         }
-        if (map != null && styleGeneration > 0 && location != null && (!centeredOnLocation || followNavigation)) {
-            val update = CameraUpdateFactory.newLatLngZoom(LatLng(location.coordinates.latitude, location.coordinates.longitude), if (followNavigation) 16.0 else 15.0)
-            map?.animateCamera(update, if (followNavigation) 240 else 800)
-            centeredOnLocation = true
+    }
+
+    LaunchedEffect(followNavigation) {
+        following = followNavigation
+    }
+    LaunchedEffect(map, styleGeneration, location, travelBearing, followNavigation, following, recentreRequest) {
+        val activeMap = map ?: return@LaunchedEffect
+        val fix = location ?: return@LaunchedEffect
+        val recentring = recentreRequest != appliedRecentre
+        val initialFix = !centeredOnLocation && !movedByGesture && route == null
+        if (!recentring && !(followNavigation && following) && !initialFix) return@LaunchedEffect
+        appliedRecentre = recentreRequest
+        centeredOnLocation = true
+        if (recentring && followNavigation) following = true
+
+        val heading = if (followNavigation) travelBearing ?: activeMap.cameraPosition.bearing else 0.0
+        val speed = fix.speedMetresPerSecond?.takeIf { it.isFinite() }?.coerceIn(0f, 35f) ?: 0f
+        val target = if (followNavigation) targetAheadOf(fix.coordinates, heading, 32 + 1.7 * speed)
+            else LatLng(fix.coordinates.latitude, fix.coordinates.longitude)
+        val position = CameraPosition.Builder()
+            .target(target)
+            .bearing(heading)
+            .tilt(if (followNavigation) 48.0 else 0.0)
+            .zoom(if (followNavigation) 16.45 - speed * 0.023 else 15.0)
+            .build()
+        activeMap.animateCamera(
+            CameraUpdateFactory.newCameraPosition(position),
+            if (recentring || initialFix) 550 else 350,
+        )
+    }
+
+    LaunchedEffect(map, followNavigation) {
+        if (!followNavigation && route == null) {
+            val activeMap = map ?: return@LaunchedEffect
+            val camera = activeMap.cameraPosition
+            if (camera.tilt > 0.0 || camera.bearing != 0.0) {
+                activeMap.moveCamera(CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder(camera).tilt(0.0).bearing(0.0).build(),
+                ))
+            }
         }
     }
 
@@ -222,7 +271,7 @@ fun MapSurface(
         )
     }
 
-    LaunchedEffect(map, route?.id) {
+    LaunchedEffect(map, route?.id, followNavigation) {
         if (route != null && !followNavigation) {
             val bounds = LatLngBounds.Builder().includes(route.points.map { LatLng(it.latitude, it.longitude) }).build()
             mapView.post {
@@ -230,7 +279,7 @@ fun MapSurface(
                 val side = (28 * pixelsPerDp).toInt().coerceAtMost(mapView.width / 5)
                 val top = (100 * pixelsPerDp).toInt().coerceAtMost(mapView.height / 4)
                 val bottom = (190 * pixelsPerDp).toInt().coerceAtMost(mapView.height / 3)
-                map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom), 700)
+                map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, top, side, bottom), 700)
             }
         }
     }
@@ -265,4 +314,12 @@ fun MapSurface(
             }
         }
     }
+}
+
+private fun targetAheadOf(point: Coordinates, bearing: Double, metres: Double): LatLng {
+    val heading = Math.toRadians(bearing)
+    val latitude = point.latitude + cos(heading) * metres / 111_195
+    val scale = cos(Math.toRadians(point.latitude)).coerceAtLeast(0.01)
+    val longitude = point.longitude + sin(heading) * metres / (111_195 * scale)
+    return LatLng(latitude.coerceIn(-85.0, 85.0), (longitude + 540.0) % 360.0 - 180.0)
 }

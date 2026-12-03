@@ -23,12 +23,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,6 +43,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -106,6 +110,8 @@ private fun MapScreen(
     val progress by model.navigationProgress.collectAsStateWithLifecycle()
     val laneGuidance by model.adaptiveLaneGuidance.collectAsStateWithLifecycle()
     val simulatedFix by model.simulatedFix.collectAsStateWithLifecycle()
+    val travelBearing by model.travelBearing.collectAsStateWithLifecycle()
+    var recentreRequest by remember { mutableIntStateOf(0) }
     val selectedRoute = routes?.routes?.getOrNull(routeIndex)
     val driving = navigationMode != NavigationMode.NONE || progress?.completed == true
     var routeDetailsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -141,12 +147,15 @@ private fun MapScreen(
             destination = destination,
             route = selectedRoute,
             zoneGeoJson = roadZoneData?.geoJson.takeIf { settings.showRoadZones },
-            onViewportChanged = model::loadSignalsForMap,
+            onViewportChanged = { bounds -> if (!driving) model.loadSignalsForMap(bounds) },
             signalStatus = junctionDataError,
             signalCoverage = signalCoverage,
             signalsLoading = junctionDataLoading,
             onRetrySignals = model::retrySignalsForMap,
             followNavigation = navigationMode != NavigationMode.NONE,
+            travelBearing = if (navigationMode == NavigationMode.SIMULATION) simulatedFix?.bearingDegrees?.toDouble()
+                else travelBearing ?: progress?.routeBearingDegrees,
+            recentreRequest = recentreRequest,
             showSignalStatus = !driving && !searching && destination == null,
             onDestinationSelected = { point ->
                 if (!driving) {
@@ -165,13 +174,16 @@ private fun MapScreen(
                 val status = when {
                     progress?.completed == true -> destinationLabel
                     routing -> "Recalculating route…"
-                    progress?.offRoute == true -> routeError ?: "Off route. Looking for a new route."
+                    progress?.offRoute == true -> routeError ?: "Finding a route ahead…"
                     currentFix != null && (!currentFix.accuracyMetres.isFinite() || currentFix.accuracyMetres > 50f) -> "Waiting for a more accurate GPS signal"
                     else -> null
                 }
                 NavigationBanner(progress, settings.units, laneGuidance, status,
                     Modifier.align(Alignment.TopCenter).padding(top = 10.dp).then(controlWidth))
                 Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).then(controlWidth)) {
+                    if (currentFix != null && progress?.completed != true) {
+                        RecentreButton({ recentreRequest++ }, Modifier.align(Alignment.End))
+                    }
                     MapCredit()
                     DrivingSummary(
                         progress = progress,
@@ -212,6 +224,9 @@ private fun MapScreen(
                 Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).then(controlWidth)) {
                     if (!searching) {
                         val point = destination
+                        if (fix != null && hasLocationPermission) {
+                            RecentreButton({ recentreRequest++ }, Modifier.align(Alignment.End))
+                        }
                         MapCredit()
                         if (point != null) {
                             RoutePreviewSheet(
@@ -246,6 +261,26 @@ private fun MapScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentreButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = modifier.padding(bottom = 4.dp).size(48.dp)
+            .semantics { contentDescription = "Recentre map" },
+    ) {
+        val color = MaterialTheme.colorScheme.onSecondaryContainer
+        Canvas(Modifier.size(24.dp)) {
+            val line = 2.dp.toPx()
+            drawCircle(color, size.minDimension * 0.33f, style = Stroke(line))
+            drawCircle(color, size.minDimension * 0.11f)
+            drawLine(color, Offset(center.x, 0f), Offset(center.x, 5.dp.toPx()), line)
+            drawLine(color, Offset(center.x, size.height - 5.dp.toPx()), Offset(center.x, size.height), line)
+            drawLine(color, Offset(0f, center.y), Offset(5.dp.toPx(), center.y), line)
+            drawLine(color, Offset(size.width - 5.dp.toPx(), center.y), Offset(size.width, center.y), line)
         }
     }
 }

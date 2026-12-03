@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,11 @@ class MainActivity : ComponentActivity() {
         refreshLocationPermission()
         setContent {
             val settings by model.settings.collectAsStateWithLifecycle()
+            val mode by model.navigationMode.collectAsStateWithLifecycle()
+            LaunchedEffect(mode) {
+                if (mode == NavigationMode.NONE) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             val dark = useDarkTheme(settings.theme)
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {

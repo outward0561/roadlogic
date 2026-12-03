@@ -40,13 +40,36 @@ class RouteProgressTrackerTest {
         assertTrue(tracker.update(route.points.last()).completed)
     }
 
-    @Test fun requiresThreeAccurateOffRouteFixes() {
+    @Test fun requiresTwoDistinctAccurateOffRouteFixes() {
         val tracker = RouteProgressTracker(route)
         val far = Coordinates(52.49, -1.90)
-        assertFalse(tracker.update(far, 5f).offRoute)
-        assertFalse(tracker.update(far, 5f).offRoute)
-        assertTrue(tracker.update(far, 5f).offRoute)
-        assertFalse(tracker.update(route.points.first(), 5f).offRoute)
+        assertFalse(tracker.update(far, 5f, fixTimeMillis = 1_000).offRoute)
+        assertFalse(tracker.update(far, 5f, fixTimeMillis = 1_000).offRoute)
+        assertFalse(tracker.update(far, 5f, fixTimeMillis = 1_500, fresh = false).offRoute)
+        assertTrue(tracker.update(far, 5f, fixTimeMillis = 2_000).offRoute)
+        assertFalse(tracker.update(route.points.first(), 5f, fixTimeMillis = 3_000).offRoute)
+    }
+
+    @Test fun continuingPastATurnTriggersRecoveryWhileStillCloseToTheRoute() {
+        val geometry = listOf(Coordinates(52.0, -1.0), Coordinates(52.001, -1.0), Coordinates(52.001, -0.998))
+        val tracker = RouteProgressTracker(route.copy(points = geometry))
+        tracker.update(Coordinates(52.00095, -1.0), 4f, headingDegrees = 0.0, fixTimeMillis = 1_000)
+        val first = tracker.update(Coordinates(52.00108, -1.0), 4f, headingDegrees = 0.0, fixTimeMillis = 2_000)
+        val second = tracker.update(Coordinates(52.00114, -1.0), 4f, headingDegrees = 0.0, fixTimeMillis = 3_000)
+        assertTrue(first.positionUncertain)
+        assertFalse(first.offRoute)
+        assertTrue(second.distanceFromRouteMetres < 18)
+        assertTrue(second.offRoute)
+        assertEquals(first.distanceRemainingMetres, second.distanceRemainingMetres, 0.1)
+    }
+
+    @Test fun anAccurateFixCanFollowThePlannedTurnWithoutARecovery() {
+        val geometry = listOf(Coordinates(52.0, -1.0), Coordinates(52.001, -1.0), Coordinates(52.001, -0.998))
+        val tracker = RouteProgressTracker(route.copy(points = geometry))
+        tracker.update(Coordinates(52.00095, -1.0), 4f, headingDegrees = 0.0, fixTimeMillis = 1_000)
+        val turning = tracker.update(Coordinates(52.001, -0.99992), 4f, headingDegrees = 90.0, fixTimeMillis = 2_000)
+        assertFalse(turning.positionUncertain)
+        assertFalse(turning.offRoute)
     }
 
     @Test fun interpolatesPositionAlongGeometry() {

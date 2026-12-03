@@ -1,9 +1,12 @@
 package dev.roadlogic.app.junctions
 
+import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.routing.RouteDeparture
 import dev.roadlogic.app.routing.RoutePlan
 import dev.roadlogic.app.routing.RouteSearchHint
 import dev.roadlogic.app.routing.RoutingPreferences
+import dev.roadlogic.app.routing.hasEarlyDoubleBack
+import dev.roadlogic.app.navigation.distanceBetween
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +30,7 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
         allowOnline: Boolean,
         departureMillis: Long = System.currentTimeMillis(),
         exploreOppositeDeparture: Boolean = false,
+        junctionHorizonMetres: Double? = null,
         findAlternative: (suspend (RoutePlan, RouteSearchHint) -> RoutePlan?)? = null,
         learnedWait: (SignalApproach, Long) -> Double? = { _, _ -> null },
     ): JunctionRouteRecommendation {
@@ -46,7 +50,7 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
         if (analysisRoutes.isEmpty()) return JunctionRouteRecommendation(standard)
 
         val data = try {
-            repository.analyseRoutes(analysisRoutes, crossTraffic.enabled, atMillis = departureMillis, allowOnline = allowOnline)
+            analyse(analysisRoutes, crossTraffic.enabled, departureMillis, allowOnline, junctionHorizonMetres)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: JunctionDataUnavailable) {
@@ -54,7 +58,7 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                 JunctionSelector.eligibleRoutes(candidates, junction, preferences)
             } else emptyList()
             val signals = if (signalCandidates.isEmpty()) null else try {
-                repository.analyseRoutes(signalCandidates, includeCrossTraffic = false, allowOnline = allowOnline)
+                analyse(signalCandidates, false, departureMillis, allowOnline, junctionHorizonMetres)
             } catch (_: JunctionDataUnavailable) {
                 null
             }
@@ -109,15 +113,14 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                         add(RouteSearchHint.Departure(opposite))
                     }
                 }
-                val exits = initialChoice.crossTraffic?.passages.orEmpty().mapNotNull { it.leftTurnExit }.distinct()
-                for (count in 1..minOf(exits.size, attempts - size)) {
-                    add(RouteSearchHint.Through(exits.take(count)))
-                }
+                val approaches = initialChoice.crossTraffic?.passages.orEmpty().mapNotNull { it.avoidApproach }.distinct()
+                approaches.filter { distanceBetween(initialChoice.points.first(), it) > 25 }
+                    .take(attempts - size).forEach { add(RouteSearchHint.AvoidApproach(it)) }
             }
             for (hint in hints) {
                 // A clear route in the other direction can still leave a useful choice to find
                 // in the original direction.
-                if (hint is RouteSearchHint.Through && ranked.any {
+                if (hint is RouteSearchHint.AvoidApproach && ranked.any {
                         it.crossTraffic?.junctionCount == 0 &&
                             (initialDeparture == null || RouteDeparture.from(it)?.let(initialDeparture::matches) == true)
                     }) break
@@ -132,20 +135,19 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
                     break // Avoid making another request to a failed or rate-limited router.
                 } ?: continue
                 if (detour.hasConfirmedClosure || annotated.any { it.points == detour.points || it.id == detour.id } ||
-                    detour.maneuvers.count { it.type == 12 || it.type == 13 } >
-                        initialChoice.maneuvers.count { it.type == 12 || it.type == 13 }) continue
+                    detour.hasEarlyDoubleBack()) continue
                 if (hint is RouteSearchHint.Departure &&
                     RouteDeparture.from(detour)?.let(hint.direction::matches) != true) continue
                 val assessment = try {
                     // A detour must be checkable with local data. Don't trigger an extra Overpass
                     // download or make the app depend on an unrelated network service.
-                    repository.analyseRoutes(listOf(detour), true, atMillis = departureMillis, allowOnline = false)
+                    analyse(listOf(detour), true, departureMillis, false, junctionHorizonMetres)
                         .assessments.getValue(detour.id)
                 } catch (_: JunctionDataUnavailable) {
                     continue
                 }
                 if (!assessment.crossTraffic.dataAvailable) continue
-                if (hint is RouteSearchHint.Through &&
+                if (hint is RouteSearchHint.AvoidApproach &&
                     assessment.crossTraffic.junctionCount >= (initialChoice.crossTraffic?.junctionCount ?: 0)) continue
                 signals[detour.id] = assessment.signals
                 crossings[detour.id] = assessment.crossTraffic
@@ -168,6 +170,64 @@ internal class JunctionRoutePlanner(private val repository: OsmJunctionRepositor
             bundledDate = data.bundledDate,
             trafficRoadways = data.trafficRoadways,
         )
+    }
+
+    private suspend fun analyse(
+        routes: List<RoutePlan>,
+        includeCrossTraffic: Boolean,
+        departureMillis: Long,
+        allowOnline: Boolean,
+        horizon: Double?,
+    ): RouteJunctionResult {
+        if (horizon == null) return repository.analyseRoutes(routes, includeCrossTraffic, departureMillis, allowOnline = allowOnline)
+        val slices = routes.associate { it.id to it.junctionSlice(horizon) }
+        val report = repository.analyseRoutes(
+            slices.values.map { it.first }, includeCrossTraffic, departureMillis, allowOnline = false,
+        )
+        return report.copy(assessments = report.assessments.mapValues { (id, value) ->
+            val (_, fraction) = slices.getValue(id)
+            RouteJunctionAnalysis(
+                signals = value.signals.copy(passages = value.signals.passages.map {
+                    it.copy(routeFraction = it.routeFraction * fraction)
+                }),
+                crossTraffic = value.crossTraffic.copy(passages = value.crossTraffic.passages.map {
+                    it.copy(routeFraction = it.routeFraction * fraction)
+                }),
+            )
+        })
+    }
+
+    /** Keep full-route ETA for comparison while loading only junctions near the start. */
+    private fun RoutePlan.junctionSlice(limit: Double): Pair<RoutePlan, Double> {
+        var length = 0.0
+        val prefix = mutableListOf(points.first())
+        for (index in 1..points.lastIndex) {
+            val start = points[index - 1]
+            val end = points[index]
+            val segmentLength = distanceBetween(start, end)
+            if (length + segmentLength <= limit) prefix += end
+            else if (length < limit) {
+                val ratio = (limit - length) / segmentLength
+                prefix += Coordinates(
+                    start.latitude + (end.latitude - start.latitude) * ratio,
+                    start.longitude + (end.longitude - start.longitude) * ratio,
+                )
+            }
+            length += segmentLength
+        }
+        if (length <= limit) return this to 1.0
+        val fraction = limit / length
+        return copy(
+            points = prefix,
+            distanceMetres = limit,
+            durationSeconds = drivingDurationSeconds * fraction,
+            maneuvers = maneuvers.filter { it.beginShapeIndex < prefix.lastIndex }.map {
+                it.copy(endShapeIndex = it.endShapeIndex.coerceAtMost(prefix.lastIndex))
+            },
+            roadSpeedEstimate = null,
+            signalDelay = null,
+            crossTraffic = null,
+        ) to fraction
     }
 
     private companion object {

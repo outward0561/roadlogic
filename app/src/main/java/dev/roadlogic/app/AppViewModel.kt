@@ -16,18 +16,27 @@ import dev.roadlogic.app.junctions.SignalWaitRecorder
 import dev.roadlogic.app.junctions.SignalWaitStore
 import dev.roadlogic.app.navigation.NavigationProgress
 import dev.roadlogic.app.navigation.RouteProgressTracker
+import dev.roadlogic.app.navigation.TravelCourse
+import dev.roadlogic.app.navigation.distanceBetween
+import dev.roadlogic.app.navigation.isFresh
 import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceController
 import dev.roadlogic.app.lanes.AdaptiveLaneGuidanceState
 import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneGuidancePreferences
 import dev.roadlogic.app.routing.RouteBundle
+import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.routing.RecoveryRetry
+import dev.roadlogic.app.routing.RouteHttpFailure
 import dev.roadlogic.app.routing.RouteScorer
 import dev.roadlogic.app.routing.RoutingPreferences
 import dev.roadlogic.app.routing.ValhallaRoutingEngine
+import dev.roadlogic.app.routing.hasEarlyDoubleBack
+import dev.roadlogic.app.routing.leavesInDirection
 import dev.roadlogic.app.search.DestinationSearchState
 import dev.roadlogic.app.search.GeocodingResult
 import dev.roadlogic.app.search.PhotonGeocodingProvider
 import dev.roadlogic.app.traffic.RoadIdentifierExtractor
+import dev.roadlogic.app.traffic.MatchedTrafficIncident
 import dev.roadlogic.app.traffic.RouteTrafficMatcher
 import dev.roadlogic.app.traffic.RouteTrafficState
 import dev.roadlogic.app.traffic.TflTrafficProvider
@@ -43,6 +52,7 @@ import dev.roadlogic.app.voice.VoiceId
 import dev.roadlogic.app.voice.isUsableGuidanceFix
 import java.io.IOException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +61,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class NavigationMode { NONE, GPS, SIMULATION }
 
@@ -155,7 +166,11 @@ class AppViewModel(private val context: Context) : ViewModel() {
     private var latestSignalBounds: dev.roadlogic.app.junctions.OsmMapBounds? = null
     private var placeSearchRequestId = 0
     private var simulationJob: Job? = null
-    private var lastRecalculationMillis = 0L
+    private val travelCourse = TravelCourse()
+    private val mutableTravelBearing = MutableStateFlow<Double?>(null)
+    private val recoveryRetry = RecoveryRetry()
+    private var recoveringRoute = false
+    private var etaRefreshJob: Job? = null
     private var routeRequestId = 0
     private var requestedJunctionSettings: JunctionSettings? = null
     private var previewJunctionSettings: JunctionSettings? = null
@@ -178,6 +193,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
     val routeTrafficState = mutableRouteTrafficState.asStateFlow()
     val navigationMode = mutableNavigationMode.asStateFlow()
     val navigationProgress = mutableNavigationProgress.asStateFlow()
+    val travelBearing = mutableTravelBearing.asStateFlow()
     val adaptiveLaneGuidance = mutableAdaptiveLaneGuidance.asStateFlow()
     val simulatedFix = mutableSimulatedFix.asStateFlow()
     val isGpsNavigationActive: Boolean get() = mutableNavigationMode.value == NavigationMode.GPS
@@ -474,16 +490,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                         findAlternative = findAlternative@{ current, hint ->
                             val candidate = engine.calculateAlternative(origin, destination, current.profile, preferences, hint)
                                 ?: return@findAlternative null
-                            if ((!current.hasToll && candidate.hasToll) || (!current.hasFerry && candidate.hasFerry)) return@findAlternative null
-                            val closureMatches = withContext(Dispatchers.Default) {
-                                RouteTrafficMatcher.match(candidate, incidents)
-                            }
-                            if (RouteTrafficMatcher.hasConfirmedClosure(closureMatches)) return@findAlternative null
-                            val zones = roadZoneData.value
-                            if (zones != null && withContext(Dispatchers.Default) {
-                                    val currentZones = RoadZoneMatcher.warningsForRoute(current, zones).mapTo(hashSetOf()) { it.zoneId }
-                                    RoadZoneMatcher.warningsForRoute(candidate, zones).any { it.zoneId !in currentZones }
-                                }) return@findAlternative null
+                            val closureMatches = permissibleDetourMatches(current, candidate, incidents) ?: return@findAlternative null
                             val estimated = roadAttributesRepository.estimateRoutes(listOf(candidate)).single()
                             if (current.roadSpeedEstimate != null && estimated.roadSpeedEstimate == null) return@findAlternative null
                             trafficState = trafficState?.let {
@@ -533,7 +540,9 @@ class AppViewModel(private val context: Context) : ViewModel() {
 
     private fun cancelRoutePlanning() {
         routingJob?.cancel()
+        etaRefreshJob?.cancel()
         surveyRefreshJob?.cancel()
+        recoveringRoute = false
         routeRequestId++
         chosenPreviewRouteId = null
         mutableRouting.value = false
@@ -566,9 +575,11 @@ class AppViewModel(private val context: Context) : ViewModel() {
         startGpsProgress(route)
         val sessionId = SystemClock.elapsedRealtimeNanos()
         gpsSessionId = sessionId
-        lastRecalculationMillis = 0L
         mutableNavigationMode.value = NavigationMode.GPS
-        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres)
+        val now = SystemClock.elapsedRealtime()
+        val course = travelCourse.update(fix, now)
+        mutableTravelBearing.value = travelCourse.lastHeading
+        val progress = tracker?.match(fix, course, now)
         mutableNavigationProgress.value = progress
         mutableAdaptiveLaneGuidance.value = progress?.let {
             calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
@@ -590,7 +601,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
         return true
     }
 
-    private fun startGpsProgress(route: dev.roadlogic.app.routing.RoutePlan) {
+    private fun startGpsProgress(route: RoutePlan) {
         voice.stop()
         spokenDirections.reset()
         laneGuidanceController.reset()
@@ -608,8 +619,10 @@ class AppViewModel(private val context: Context) : ViewModel() {
 
     private fun updateGpsProgress(fix: LocationFix) {
         if (arrivalJob != null) return
-        val progress = tracker?.update(fix.coordinates, fix.accuracyMetres) ?: return
         val now = SystemClock.elapsedRealtime()
+        val course = travelCourse.update(fix, now)
+        mutableTravelBearing.value = travelCourse.lastHeading
+        val progress = tracker?.match(fix, course, now) ?: return
         mutableNavigationProgress.value = progress
         if (progress.completed && isUsableGuidanceFix(progress, fix, now)) {
             if (canSpeak() && voice.speak("You have arrived at your destination.", settings.value.voice) { finishArrival() }) {
@@ -620,7 +633,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
             } else finishArrival()
             return
         }
-        if (junctionSettings.value.let { it.enabled && it.learnWaits }) {
+        if (!progress.positionUncertain && junctionSettings.value.let { it.enabled && it.learnWaits }) {
             signalWaitRecorder.update(
                 travelledMetres = progress.projectedDistanceAlongMetres,
                 matchErrorMetres = progress.distanceFromRouteMetres,
@@ -634,20 +647,165 @@ class AppViewModel(private val context: Context) : ViewModel() {
             progress, fix.speedMetresPerSecond, fix.accuracyMetres,
             settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond,
         )
-        if (progress.offRoute) {
+        if (progress.positionUncertain) {
             voice.stop()
-            if (!mutableRouting.value && now - lastRecalculationMillis > 30_000) {
-                lastRecalculationMillis = now
-                calculateRoute(fix.coordinates)
+            if (progress.offRoute && !mutableRouting.value && fix.isFresh(now) &&
+                fix.accuracyMetres in 0f..35f && recoveryRetry.ready(now)) {
+                recoverRoute(fix, course)
             }
-        } else speakCurrentProgress()
+        } else {
+            if (recoveringRoute) cancelRoutePlanning()
+            recoveryRetry.reset()
+            mutableRouteError.value = null
+            speakCurrentProgress()
+        }
+    }
+
+    private fun RouteProgressTracker.match(fix: LocationFix, course: Double?, now: Long) =
+        update(
+            fix.coordinates, fix.accuracyMetres,
+            headingDegrees = course, fixTimeMillis = fix.elapsedRealtimeMillis, fresh = fix.isFresh(now),
+        )
+
+    private fun recoverRoute(fix: LocationFix, heading: Double?) {
+        val destination = mutableDestination.value ?: return
+        val current = selectedRoute() ?: return
+        val app = settings.value
+        val junction = junctionSettings.value
+        val crossings = crossTrafficSettings()
+        val cachedTraffic = mutableRouteTrafficState.value
+        val incidents = cachedTraffic?.matchesByRouteId?.values.orEmpty().flatten()
+            .map { it.incident }.filter { it.expiresAtMillis > System.currentTimeMillis() }.distinctBy { it.id }
+        cancelRoutePlanning()
+        val requestId = routeRequestId
+        recoveringRoute = true
+        mutableRouting.value = true
+        mutableRouteError.value = null
+        routingJob = viewModelScope.launch {
+            try {
+                val engine = ValhallaRoutingEngine(
+                    app.routingServerUrl, trafficLightAware = junction.enabled || crossings.enabled,
+                    useStockValhallaSpeeds = junction.useStockValhallaSpeeds,
+                )
+                val routes = withTimeoutOrNull(6_500) {
+                    engine.recover(fix.coordinates, destination, current.profile, app.routingPreferences,
+                        heading, alternatives = crossings.enabled || junction.enabled || incidents.isNotEmpty())
+                } ?: throw IOException("Routing is taking longer than expected. Retrying shortly.")
+                val open = withContext(Dispatchers.Default) {
+                    routes.routes.filterNot { route ->
+                        RouteTrafficMatcher.hasConfirmedClosure(RouteTrafficMatcher.match(route, incidents))
+                    }
+                }
+                if (open.isEmpty()) throw IOException("The available routes use a reported road closure. Looking for another route.")
+                val standard = RouteScorer.rank(open, app.routingPreferences)
+                val fallback = if (crossings.enabled && standard.first().hasEarlyDoubleBack()) {
+                    open.filterNot(RoutePlan::hasEarlyDoubleBack).filter {
+                        it.durationSeconds <= standard.first().durationSeconds + crossings.maximumExtraMinutes * 60 &&
+                            (!it.hasToll || standard.first().hasToll) && (!it.hasFerry || standard.first().hasFerry)
+                    }.minByOrNull { it.durationSeconds } ?: standard.first()
+                } else standard.first()
+                val review = try {
+                    withTimeoutOrNull(2_500) {
+                        junctionPlanner.recommend(
+                            open, standard, junction, crossings, app.routingPreferences,
+                            allowOnline = false, junctionHorizonMetres = 1_800.0,
+                            findAlternative = checkDetour@{ baseline, hint ->
+                                val candidate = withTimeoutOrNull(1_500) {
+                                    engine.calculateAlternative(fix.coordinates, destination, baseline.profile, app.routingPreferences, hint, heading)
+                                } ?: return@checkDetour null
+                                if (!candidate.leavesInDirection(heading)) return@checkDetour null
+                                candidate.takeIf { permissibleDetourMatches(baseline, it, incidents) != null }
+                            },
+                        ) { approach, arrival -> signalWaitStore.expectedWait(approach, arrival, junction.defaultWaitSeconds) }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                val revised = review?.routes?.firstOrNull()?.takeUnless {
+                    crossings.enabled && it.hasEarlyDoubleBack() && !fallback.hasEarlyDoubleBack()
+                } ?: fallback
+                val matchedTraffic = cachedTraffic?.let {
+                    withContext(Dispatchers.Default) { RouteTrafficMatcher.match(revised, incidents) }
+                }
+                if (requestId != routeRequestId || !isGpsNavigationActive) return@launch
+                val latest = location.value
+                if (latest != null && latest.isFresh(SystemClock.elapsedRealtime()) && latest.accuracyMetres in 0f..30f &&
+                    distanceBetween(fix.coordinates, latest.coordinates) > 25) {
+                    val latestProgress = RouteProgressTracker(revised).match(latest, null, SystemClock.elapsedRealtime())
+                    if (latestProgress.positionUncertain) throw IOException("Your position changed. Finding a route ahead.")
+                }
+                mutableRoutes.value = RouteBundle(listOf(revised))
+                mutableRouteIndex.value = 0
+                mutableRouteTrafficState.value = cachedTraffic?.copy(
+                    matchesByRouteId = mapOf(revised.id to matchedTraffic.orEmpty()),
+                )
+                mutableJunctionPreview.value = JunctionPreviewStatus(
+                    notice = review?.notice ?: if (review == null && (junction.enabled || crossings.enabled)) {
+                        "Using router directions while junction details are unavailable."
+                    } else null,
+                    snapshotDate = review?.bundledDate,
+                )
+                startGpsProgress(revised)
+                recoveringRoute = false
+                recoveryRetry.reset()
+                mutableRouting.value = false
+                location.value?.let(::updateGpsProgress)
+                refreshRecoveryEta(revised, requestId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (requestId == routeRequestId) {
+                    val wait = (error as? RouteHttpFailure)?.takeIf { it.code == 429 || it.code == 503 }
+                        ?.let { (it.retryAfterSeconds ?: 30) * 1_000 }
+                    recoveryRetry.failed(SystemClock.elapsedRealtime(), wait)
+                    mutableRouteError.value = error.message ?: "Finding another route."
+                }
+            } finally {
+                if (requestId == routeRequestId) {
+                    recoveringRoute = false
+                    mutableRouting.value = false
+                }
+            }
+        }
+    }
+
+    private suspend fun permissibleDetourMatches(
+        baseline: RoutePlan,
+        candidate: RoutePlan,
+        incidents: List<TrafficIncident>,
+    ): List<MatchedTrafficIncident>? = withContext(Dispatchers.Default) {
+        if ((!baseline.hasToll && candidate.hasToll) || (!baseline.hasFerry && candidate.hasFerry)) return@withContext null
+        val matches = RouteTrafficMatcher.match(candidate, incidents)
+        if (RouteTrafficMatcher.hasConfirmedClosure(matches)) return@withContext null
+        val zones = roadZoneData.value ?: return@withContext matches
+        val existing = RoadZoneMatcher.warningsForRoute(baseline, zones).mapTo(hashSetOf()) { it.zoneId }
+        matches.takeUnless { RoadZoneMatcher.warningsForRoute(candidate, zones).any { zone -> zone.zoneId !in existing } }
+    }
+
+    private fun refreshRecoveryEta(route: RoutePlan, requestId: Int) {
+        etaRefreshJob = viewModelScope.launch {
+            val updated = try {
+                roadAttributesRepository.estimateRoutes(listOf(route)).single()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (requestId == routeRequestId && isGpsNavigationActive && selectedRoute()?.id == route.id) {
+                tracker?.updateEstimate(updated)
+                mutableRoutes.value = RouteBundle(listOf(updated))
+            }
+        }
     }
 
     private fun speakCurrentProgress() {
         if (!canSpeak() || mutableRouting.value || arrivalJob != null) return
         val progress = mutableNavigationProgress.value ?: return
         val fix = location.value ?: return
-        spokenDirections.update(progress, fix, settings.value.units, SystemClock.elapsedRealtime())?.let {
+        spokenDirections.update(progress, fix, settings.value.units, SystemClock.elapsedRealtime(),
+            laneAdviceEnabled = settings.value.laneGuidancePreferences.enabled)?.let {
             voice.speak(it.text, settings.value.voice)
         }
     }
@@ -672,8 +830,8 @@ class AppViewModel(private val context: Context) : ViewModel() {
             while (mutableNavigationMode.value == NavigationMode.SIMULATION) {
                 val distance = along.coerceAtMost(simulationTracker.geometryLengthMetres)
                 val point = simulationTracker.pointAt(distance)
-                mutableSimulatedFix.value = LocationFix(point, 5f, speed, null)
                 val progress = simulationTracker.update(point, 5f)
+                mutableSimulatedFix.value = LocationFix(point, 5f, speed, progress.routeBearingDegrees?.toFloat())
                 mutableNavigationProgress.value = progress
                 mutableAdaptiveLaneGuidance.value = calculateAdaptiveLaneGuidance(
                     progress,
@@ -701,6 +859,10 @@ class AppViewModel(private val context: Context) : ViewModel() {
         arrivalJob = null
         voice.stop()
         spokenDirections.reset()
+        travelCourse.reset()
+        mutableTravelBearing.value = null
+        recoveryRetry.reset()
+        etaRefreshJob?.cancel()
         simulationJob?.cancel()
         simulationJob = null
         tracker = null
@@ -773,7 +935,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
             accuracyMetres = accuracyMetres,
             laneCount = laneGuidance?.lanes?.size ?: 0,
             isRoundabout = maneuver?.isRoundabout == true,
-            motorwaySplit = false,
+            motorwaySplit = maneuver?.type in 17..24,
             hasUsableLaneData = laneGuidance != null && laneGuidance.confidence != LaneConfidence.LOW,
             preferences = preferences,
             timeMillis = SystemClock.elapsedRealtime(),

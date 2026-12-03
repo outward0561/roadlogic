@@ -5,11 +5,8 @@ import dev.roadlogic.app.routing.RouteManeuver
 import dev.roadlogic.app.routing.RoutePlan
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class NavigationProgress(
     val distanceRemainingMetres: Double,
@@ -24,24 +21,33 @@ data class NavigationProgress(
     val projectedDistanceAlongMetres: Double = 0.0,
     val distanceFromRouteMetres: Double = Double.POSITIVE_INFINITY,
     val speedLimitMetresPerSecond: Double? = null,
+    val positionUncertain: Boolean = false,
+    val routeBearingDegrees: Double? = null,
 )
 
-class RouteProgressTracker(private val route: RoutePlan) {
+class RouteProgressTracker(private var route: RoutePlan) {
     private val cumulative = DoubleArray(route.points.size)
     private var alongMetres = 0.0
     private var distantFixes = 0
+    private var lastFixTimeMillis: Long? = null
+    private var lastMatchedTimeMillis: Long? = null
     val geometryLengthMetres: Double get() = cumulative.last()
+
+    fun updateEstimate(updated: RoutePlan) {
+        require(route.id == updated.id && route.points == updated.points)
+        route = updated
+    }
 
     init {
         for (index in 1 until route.points.size) {
-            cumulative[index] = cumulative[index - 1] + distanceMetres(route.points[index - 1], route.points[index])
+            cumulative[index] = cumulative[index - 1] + distanceBetween(route.points[index - 1], route.points[index])
         }
         require(geometryLengthMetres > 0.0) { "Route geometry is empty" }
     }
 
     fun pointAt(distanceAlongMetres: Double): Coordinates {
         val clamped = distanceAlongMetres.coerceIn(0.0, geometryLengthMetres)
-        val index = (1 until cumulative.size).firstOrNull { cumulative[it] >= clamped } ?: cumulative.lastIndex
+        val index = segmentAt(clamped)
         val start = route.points[index - 1]
         val end = route.points[index]
         val length = cumulative[index] - cumulative[index - 1]
@@ -52,16 +58,37 @@ class RouteProgressTracker(private val route: RoutePlan) {
         )
     }
 
-    fun update(position: Coordinates, accuracyMetres: Float = 10f, nowMillis: Long = System.currentTimeMillis()): NavigationProgress {
-        val nearest = nearestPosition(position)
-        val usableFix = accuracyMetres.isFinite() && accuracyMetres in 0f..50f
-        val threshold = max(50.0, 2.0 * accuracyMetres.coerceAtLeast(0f))
-        if (!usableFix) {
-            distantFixes = 0
-        } else if (nearest.distanceFromRouteMetres > threshold) distantFixes++ else {
-            distantFixes = 0
-            alongMetres = max(alongMetres, nearest.distanceAlongMetres)
+    fun update(
+        position: Coordinates,
+        accuracyMetres: Float = 10f,
+        nowMillis: Long = System.currentTimeMillis(),
+        headingDegrees: Double? = null,
+        fixTimeMillis: Long? = null,
+        fresh: Boolean = true,
+    ): NavigationProgress {
+        val elapsed = fixTimeMillis?.let { at -> lastMatchedTimeMillis?.let { (at - it) / 1_000.0 } }
+        val searchAhead = if (elapsed == null) 400.0 else (120 + elapsed * 42).coerceIn(120.0, 1_500.0)
+        val start = if (fixTimeMillis == null) 1 else segmentAt(alongMetres - 35.0)
+        val end = if (fixTimeMillis == null) cumulative.lastIndex else segmentAt(alongMetres + searchAhead)
+        val nearest = nearestPosition(position, start, end)
+        val usableFix = fresh && accuracyMetres in 0f..50f
+        val routeHeading = forwardBearing(nearest.distanceAlongMetres)
+        val difference = headingDegrees?.let { heading -> routeHeading?.let { bearingDifference(heading, it) } }
+        val diverging = difference != null && accuracyMetres <= 18f &&
+            ((difference > 65 && nearest.distanceFromRouteMetres > max(7.0, accuracyMetres.toDouble())) ||
+                (difference > 130 && nearest.distanceAlongMetres < alongMetres - 12))
+        val away = nearest.distanceFromRouteMetres > max(18.0, 1.65 * accuracyMetres) || diverging
+        if (usableFix && (fixTimeMillis == null || fixTimeMillis > (lastFixTimeMillis ?: Long.MIN_VALUE))) {
+            lastFixTimeMillis = fixTimeMillis
+            if (away) {
+                distantFixes = (distantFixes + 1).coerceAtMost(2)
+            } else {
+                distantFixes = 0
+                alongMetres = max(alongMetres, nearest.distanceAlongMetres)
+                lastMatchedTimeMillis = fixTimeMillis
+            }
         }
+        val uncertain = !usableFix || away || distantFixes > 0
         val remaining = (geometryLengthMetres - alongMetres).coerceAtLeast(0.0)
         val fraction = alongMetres / geometryLengthMetres
         val drivingRemaining = route.roadSpeedEstimate?.remainingSeconds(alongMetres)
@@ -87,28 +114,38 @@ class RouteProgressTracker(private val route: RoutePlan) {
             distanceToManeuverMetres = distanceToNext,
             followingJunctionDistanceMetres = followingDistance,
             maneuverKey = next?.let { "${route.id}:${it.beginShapeIndex}:${it.type}" },
-            offRoute = distantFixes >= 3,
-            completed = usableFix && remaining < 15.0 && distanceMetres(position, route.points.last()) < 25.0,
+            offRoute = distantFixes >= 2,
+            completed = !uncertain && remaining < 15.0 && distanceBetween(position, route.points.last()) < 25.0,
             projectedDistanceAlongMetres = nearest.distanceAlongMetres,
             distanceFromRouteMetres = nearest.distanceFromRouteMetres,
-            speedLimitMetresPerSecond = route.roadSpeedEstimate?.speedLimitAt(alongMetres),
+            speedLimitMetresPerSecond = route.roadSpeedEstimate?.speedLimitAt(alongMetres).takeUnless { uncertain },
+            positionUncertain = uncertain,
+            routeBearingDegrees = forwardBearing(alongMetres),
         )
     }
 
-    private fun nearestPosition(position: Coordinates): Nearest {
+    private fun segmentAt(distance: Double): Int {
+        val index = cumulative.binarySearch(distance.coerceIn(0.0, geometryLengthMetres))
+        return (if (index >= 0) index else -index - 1).coerceIn(1, cumulative.lastIndex)
+    }
+
+    private fun forwardBearing(distance: Double): Double? =
+        bearingBetween(pointAt(distance - if (distance >= geometryLengthMetres - 12) 12.0 else 0.0), pointAt(distance + 15.0))
+
+    private fun nearestPosition(position: Coordinates, start: Int, end: Int): Nearest {
         var best = Nearest(Double.POSITIVE_INFINITY, 0.0)
-        for (index in 1 until route.points.size) {
+        val latitudeScale = METRES_PER_DEGREE
+        val longitudeScale = latitudeScale * cos(position.latitude * PI / 180.0)
+        for (index in start..end) {
             val a = route.points[index - 1]
             val b = route.points[index]
-            val latitudeScale = 111_195.0
-            val longitudeScale = latitudeScale * cos(position.latitude * PI / 180.0)
             val segmentX = (b.longitude - a.longitude) * longitudeScale
             val segmentY = (b.latitude - a.latitude) * latitudeScale
             val pointX = (position.longitude - a.longitude) * longitudeScale
             val pointY = (position.latitude - a.latitude) * latitudeScale
             val denominator = segmentX * segmentX + segmentY * segmentY
             val fraction = if (denominator == 0.0) 0.0 else ((pointX * segmentX + pointY * segmentY) / denominator).coerceIn(0.0, 1.0)
-            val error = sqrt((pointX - segmentX * fraction).pow(2) + (pointY - segmentY * fraction).pow(2))
+            val error = hypot(pointX - segmentX * fraction, pointY - segmentY * fraction)
             if (error < best.distanceFromRouteMetres) {
                 best = Nearest(error, cumulative[index - 1] + (cumulative[index] - cumulative[index - 1]) * fraction)
             }
@@ -117,13 +154,4 @@ class RouteProgressTracker(private val route: RoutePlan) {
     }
 
     private data class Nearest(val distanceFromRouteMetres: Double, val distanceAlongMetres: Double)
-}
-
-private fun distanceMetres(a: Coordinates, b: Coordinates): Double {
-    val latitudeDelta = (b.latitude - a.latitude) * PI / 180.0
-    val longitudeDelta = (b.longitude - a.longitude) * PI / 180.0
-    val latitudeA = a.latitude * PI / 180.0
-    val latitudeB = b.latitude * PI / 180.0
-    val haversine = sin(latitudeDelta / 2).pow(2) + cos(latitudeA) * cos(latitudeB) * sin(longitudeDelta / 2).pow(2)
-    return 2 * 6_371_000.0 * kotlin.math.asin(sqrt(min(1.0, haversine)))
 }

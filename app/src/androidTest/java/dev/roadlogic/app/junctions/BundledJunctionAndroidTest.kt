@@ -78,7 +78,6 @@ class BundledJunctionAndroidTest {
         val destination = Coordinates(52.27947, -1.58485) // Warwick Castle
         val departure = Instant.parse("2026-11-30T00:01:00Z").toEpochMilli()
         val standardResponse = recordedResponse("fordbridge-standard")
-        val detourResponse = recordedResponse("fordbridge-through")
         val oppositeResponse = recordedResponse("fordbridge-opposite")
         val requestBodies = CopyOnWriteArrayList<JsonObject>()
         val router = ValhallaRoutingEngine(
@@ -90,8 +89,9 @@ class BundledJunctionAndroidTest {
                 requestBodies += body
                 val locations = body.getAsJsonArray("locations")
                 val response = when {
-                    locations[0].asJsonObject.has("heading") -> oppositeResponse
-                    locations.size() > 2 -> detourResponse
+                    // The exclusion live check returned the same southbound geometry as the
+                    // recorded opposite departure. There is only one distinct qualifying route.
+                    locations[0].asJsonObject.has("heading") || body.has("exclude_locations") -> oppositeResponse
                     else -> standardResponse
                 }
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
@@ -120,7 +120,7 @@ class BundledJunctionAndroidTest {
                 route?.let { speedData.estimateRoutes(listOf(it)).single() }
             },
         )
-        assertEquals(2, result.routes.size)
+        assertEquals(1, result.routes.size)
         for (route in result.routes) {
             assertTrue(route.id !in candidates.map { it.id })
             assertNotNull(route.roadSpeedEstimate)
@@ -128,9 +128,6 @@ class BundledJunctionAndroidTest {
             assertTrue(route.crossTraffic!!.detourFromStandardSeconds!! <= 360.0)
             assertTrue(route.maneuvers.any { it.isRoundabout })
         }
-        val northbound = result.routes.single { it.maneuvers.first().instruction == "Drive northeast on Hadfield Way." }
-        assertEquals(15, northbound.maneuvers[1].type)
-        assertTrue(northbound.maneuvers[1].streetNames.contains("Cooks Lane"))
         assertTrue(result.routes.any { it.maneuvers.first().instruction == "Drive south on Hadfield Way." })
         assertEquals(0, calls.get())
         assertEquals(3, requestBodies.size)
@@ -141,10 +138,10 @@ class BundledJunctionAndroidTest {
         assertEquals(origin.latitude, reverseStart["lat"].asDouble, 0.000001)
         assertEquals(origin.longitude, reverseStart["lon"].asDouble, 0.000001)
         val detourRequest = requestBodies.last()
-        val exit = detourRequest.getAsJsonArray("locations")[1].asJsonObject
-        assertEquals("through", exit["type"].asString)
-        assertEquals(241, exit["heading"].asInt)
-        assertEquals(-1.7452655, exit["lon"].asDouble, 0.000002)
+        assertEquals(2, detourRequest.getAsJsonArray("locations").size())
+        val approach = detourRequest.getAsJsonArray("exclude_locations")[0].asJsonObject
+        assertEquals(52.488226, approach["lat"].asDouble, 0.00004)
+        assertEquals(-1.744722, approach["lon"].asDouble, 0.00004)
         assertEquals(0, detourRequest["alternates"].asInt)
     }
 
