@@ -1,5 +1,15 @@
 # Testing
 
+## RoadLogic 1.0.2
+
+The ranking regression compares a 27-minute route with 35 signals and a 32-minute route with 33 signals. Both have zero mapped difficult crossings. The 30-second difference in expected signal wait and the roundabout preference leave the 27-minute route ranked first. The route preview test checks that each option shows duration and mileage and that the recommendation stays labelled when the driver selects an alternative.
+
+The final run built the debug APK and passed 150 JVM tests, 40 Android 10 tests and four Android 16 tests, with three skips and zero failures. [Regression run and debug APK](https://github.com/outward0561/roadlogic/actions/runs/47038646332)
+
+The first Android 10 run displayed both options but timed out after an accessibility selection action. An oversized-response fixture also exhausted the emulator heap. The next run confirmed selection by touch and passed the smaller HTTP response-limit fixture. Its additional direct write to the settings store did not update the displayed unit in the test. The route preview regression uses a screen tap and the configured mileage throughout. [First run](https://github.com/outward0561/roadlogic/actions/runs/47036184676) · [Touch verification](https://github.com/outward0561/roadlogic/actions/runs/47037539370)
+
+The signed 1.0.2 APK installed on Android 10 and planned a live Valhalla route between two UK postcodes. GitHub's published checksum matches the uploaded 535,843,520-byte APK, which uses the 1.0 signing certificate. [Signed install check](https://github.com/outward0561/roadlogic/actions/runs/47036198559) · [Private draft](https://github.com/outward0561/roadlogic/releases/tag/untagged-c48216a18a99da70bd85)
+
 ## RoadLogic 1.0.1
 
 The debug APK built successfully. The regression run passed 149 JVM tests, 40 Android 10 tests and four Android 16 tests, with three skips and zero failures. Coverage includes missed-turn confirmation and recovery selection, the Fordbridge junction replay, native Valhalla lane masks, and a simulated drive that checks lane advice, roundabout exit information, the tilted follow camera, recentring and screen-awake behaviour. Physical driving remains unverified. [Regression results and debug APK](https://github.com/outward0561/roadlogic/actions/runs/47030831912)
