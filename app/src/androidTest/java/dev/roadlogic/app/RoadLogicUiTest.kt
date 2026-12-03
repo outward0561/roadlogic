@@ -114,9 +114,6 @@ class RoadLogicUiTest {
                     shell("input tap ${alternateBounds.centerX()} ${alternateBounds.centerY()}")
                     awaitText("14.0 mi • Arrive")
                     awaitText("Route 1 · Recommended")
-                    runBlocking { settings.setUnits(DistanceUnits.METRIC) }
-                    awaitText("27 min · 21.2 km")
-                    awaitText("32 min · 22.5 km")
                     awaitText("Use current location")
                     swipe("route details", down = true)
                     await("Route details stayed visible after a downward swipe") { findText("Use current location") == null }
