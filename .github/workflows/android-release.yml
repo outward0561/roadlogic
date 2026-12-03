@@ -10,6 +10,10 @@ on:
         description: RSA public key for an encrypted backup when setting up the first release key
         type: string
         required: false
+      candidate_tag:
+        description: Build an update for this private draft using a one-run encrypted signing handoff
+        type: string
+        required: false
 
 jobs:
   build:
@@ -21,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Require passing checks for this commit
-        if: inputs.signing_backup_key == ''
+        if: inputs.signing_backup_key == '' && inputs.candidate_tag == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,6 +44,31 @@ jobs:
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - run: ./gradlew assembleRelease
         if: inputs.draft_tag == ''
+      - name: Prepare candidate signing request
+        if: inputs.candidate_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROADLOGIC_CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+          ROADLOGIC_DRAFT_TAG: ${{ inputs.draft_tag }}
+          ROADLOGIC_BACKUP_RECIPIENT: ${{ inputs.signing_backup_key }}
+        run: |
+          test -z "$ROADLOGIC_DRAFT_TAG"
+          test -z "$ROADLOGIC_BACKUP_RECIPIENT"
+          [[ "$ROADLOGIC_CANDIDATE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$(gh release view "$ROADLOGIC_CANDIDATE_TAG" --json isDraft,targetCommitish --jq 'select(.isDraft).targetCommitish')" = "$GITHUB_SHA"
+          umask 077
+          request_dir="$RUNNER_TEMP/roadlogic-signing-request"
+          mkdir "$request_dir"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj '/CN=RoadLogic one-run signing transfer' \
+            -keyout "$request_dir/private.pem" -out "$request_dir/recipient.pem" 2>"$request_dir/request.log"
+      - uses: actions/upload-artifact@v4
+        if: inputs.candidate_tag != ''
+        with:
+          name: roadlogic-signing-recipient
+          path: ${{ runner.temp }}/roadlogic-signing-request/recipient.pem
+          retention-days: 1
+          if-no-files-found: error
       - name: Sign and verify APK
         if: inputs.draft_tag == ''
         env:
@@ -47,13 +76,30 @@ jobs:
           ROADLOGIC_SIGNING_KEY: ${{ secrets.ROADLOGIC_RELEASE_KEYSTORE_B64 }}
           ROADLOGIC_SIGNING_PASSWORD: ${{ secrets.ROADLOGIC_RELEASE_PASSWORD }}
           ROADLOGIC_BACKUP_RECIPIENT: ${{ inputs.signing_backup_key }}
+          ROADLOGIC_CANDIDATE_TAG: ${{ inputs.candidate_tag }}
         run: |
+          set -euo pipefail
           umask 077
           signing_dir=$(mktemp -d)
-          trap 'rm -rf -- "$signing_dir"' EXIT
+          request_dir="$RUNNER_TEMP/roadlogic-signing-request"
+          trap 'rm -rf -- "$signing_dir" "$request_dir"' EXIT
           export ROADLOGIC_RELEASE_KEYSTORE="$signing_dir/key.p12"
           export ROADLOGIC_RELEASE_PASSWORD_FILE="$signing_dir/password"
-          if [[ -n "$ROADLOGIC_BACKUP_RECIPIENT" ]]; then
+          if [[ -n "$ROADLOGIC_CANDIDATE_TAG" ]]; then
+            packet=''
+            for attempt in $(seq 1 60); do
+              packet=$(gh release view "$ROADLOGIC_CANDIDATE_TAG" --json body --jq .body |
+                sed -nE "s|^<!-- roadlogic-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}: ([A-Za-z0-9+/=]+) -->$|\1|p" )
+              if [[ -n "$packet" ]]; then break; fi
+              sleep 5
+            done
+            test -n "$packet"
+            printf %s "$packet" | base64 --decode > "$signing_dir/packet.der"
+            openssl cms -decrypt -binary -inform DER -in "$signing_dir/packet.der" \
+              -recip "$request_dir/recipient.pem" -inkey "$request_dir/private.pem" -out "$signing_dir/material.tar"
+            tar -xOf "$signing_dir/material.tar" roadlogic.p12 > "$ROADLOGIC_RELEASE_KEYSTORE"
+            tar -xOf "$signing_dir/material.tar" password > "$ROADLOGIC_RELEASE_PASSWORD_FILE"
+          elif [[ -n "$ROADLOGIC_BACKUP_RECIPIENT" ]]; then
             if [[ -n "$ROADLOGIC_SIGNING_KEY" || -n "$ROADLOGIC_SIGNING_PASSWORD" ]]; then
               echo 'Use the existing signing key configured for this repository.'
               exit 1
@@ -79,6 +125,12 @@ jobs:
             printf '%s\n' "$ROADLOGIC_SIGNING_PASSWORD" > "$ROADLOGIC_RELEASE_PASSWORD_FILE"
           fi
           bash tools/sign-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk release
+          if [[ -n "$ROADLOGIC_CANDIDATE_TAG" ]]; then
+            apk="release/RoadLogic-${ROADLOGIC_CANDIDATE_TAG#v}.apk"
+            certificate=$("${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --print-certs "$apk" |
+              sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$certificate" = '0ab753cb89b6219d7516d4bc3059d14d258ed1f4ad9ba28c551b0ff9ca3aecfa'
+          fi
       - uses: actions/upload-artifact@v4
         if: inputs.draft_tag == '' && inputs.signing_backup_key != ''
         with:
@@ -142,6 +194,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ROADLOGIC_DRAFT_TAG: ${{ inputs.draft_tag }}
           ROADLOGIC_NEW_KEY: ${{ inputs.signing_backup_key != '' }}
+          ROADLOGIC_CANDIDATE_TAG: ${{ inputs.candidate_tag }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           cd release
@@ -149,7 +202,14 @@ jobs:
           sha256sum -c "$apk.sha256"
           version=${apk#RoadLogic-}
           version=${version%.apk}
-          if [[ -n "$ROADLOGIC_DRAFT_TAG" ]]; then
+          if [[ -n "$ROADLOGIC_CANDIDATE_TAG" ]]; then
+            test "$ROADLOGIC_CANDIDATE_TAG" = "v$version"
+            test "$(gh release view "$ROADLOGIC_CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq 'select(.isDraft).targetCommitish')" = "$GITHUB_SHA"
+            gh release view "$ROADLOGIC_CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body |
+              sed '/^<!-- roadlogic-signing-/d' > notes.md
+            gh release edit "$ROADLOGIC_CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+            gh release upload "$ROADLOGIC_CANDIDATE_TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY"
+          elif [[ -n "$ROADLOGIC_DRAFT_TAG" ]]; then
             test "$ROADLOGIC_DRAFT_TAG" = "v$version"
             gh release edit "$ROADLOGIC_DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           elif [[ "$ROADLOGIC_NEW_KEY" == true ]]; then
