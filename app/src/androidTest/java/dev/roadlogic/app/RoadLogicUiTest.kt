@@ -77,41 +77,6 @@ class RoadLogicUiTest {
     @Test
     fun plansFromAChosenStartingPlaceAndCanCollapseRouteDetails() {
         val settings = SettingsRepository(context)
-        val previousUrl = runBlocking { settings.settings.first().routingServerUrl }
-        val junctions = context.getSharedPreferences("junction_preferences", 0)
-        val previousSignals = junctions.getBoolean("enabled", true)
-        val previousCrossings = junctions.getBoolean("avoidCrossTraffic", true)
-        LocalRouter().use { router ->
-            try {
-                runBlocking { settings.setRoutingServerUrl(router.url) }
-                junctions.edit().putBoolean("enabled", false).putBoolean("avoidCrossTraffic", false).commit()
-                ActivityScenario.launch(MainActivity::class.java).use {
-                    click("Search destination")
-                    enterCoordinates("52.487, -1.889")
-                    click("Coordinates")
-                    await { findText("Show route details") != null || findText("Choose a different starting place") != null }
-                    if (findText("Show route details") != null) click("Show route details")
-                    click("Choose a different starting place")
-                    enterCoordinates("52.4862, -1.8904")
-                    click("Coordinates")
-                    awaitText("Show route details")
-                    SystemClock.sleep(650) // Let the IME finish hiding before acting on the sheet.
-                    click("Show route details")
-                    awaitText("Use current location")
-                    swipe("route details", down = true)
-                    await("Route details stayed visible after a downward swipe") { findText("Use current location") == null }
-                    awaitText("route details")
-                }
-            } finally {
-                runBlocking { settings.setRoutingServerUrl(previousUrl) }
-                junctions.edit().putBoolean("enabled", previousSignals).putBoolean("avoidCrossTraffic", previousCrossings).commit()
-            }
-        }
-    }
-
-    @Test
-    fun routeOptionsShowTimeAndDistanceAndIdentifyTheRecommendation() {
-        val settings = SettingsRepository(context)
         val previous = runBlocking { settings.settings.first() }
         val junctions = context.getSharedPreferences("junction_preferences", 0)
         val previousSignals = junctions.getBoolean("enabled", true)
@@ -128,27 +93,34 @@ class RoadLogicUiTest {
                     settings.setUnits(DistanceUnits.IMPERIAL)
                 }
                 junctions.edit().putBoolean("enabled", false).putBoolean("avoidCrossTraffic", false).commit()
-                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    lateinit var model: AppViewModel
-                    scenario.onActivity { activity ->
-                        model = ViewModelProvider(activity, AppViewModel.Factory(context))[AppViewModel::class.java]
-                    }
-                    await { model.settings.value.routingServerUrl == router.url }
-                    scenario.onActivity {
-                        model.setManualOrigin(Coordinates(0.0, 0.0))
-                        model.selectDestination(Coordinates(0.14, 0.135))
-                    }
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    click("Search destination")
+                    enterCoordinates("0.14, 0.135")
+                    click("Coordinates")
+                    await { findText("Show route details") != null || findText("Choose a different starting place") != null }
+                    if (findText("Show route details") != null) click("Show route details")
+                    click("Choose a different starting place")
+                    enterCoordinates("0, 0")
+                    click("Coordinates")
+                    awaitText("Show route details")
+                    SystemClock.sleep(650) // Let the IME finish hiding before acting on the sheet.
                     click("Show route details")
                     awaitText("Route 1 · Recommended")
                     awaitText("27 min · 13.2 mi")
                     awaitText("Route 2 · 5 min slower")
                     awaitText("32 min · 14.0 mi")
-                    click("Route 2 · 5 min slower")
+                    val alternateBounds = Rect()
+                    requireNotNull(findText("32 min · 14.0 mi")).getBoundsInScreen(alternateBounds)
+                    shell("input tap ${alternateBounds.centerX()} ${alternateBounds.centerY()}")
                     awaitText("14.0 mi • Arrive")
                     awaitText("Route 1 · Recommended")
-                    scenario.onActivity { model.setUnits(DistanceUnits.METRIC) }
+                    runBlocking { settings.setUnits(DistanceUnits.METRIC) }
                     awaitText("27 min · 21.2 km")
                     awaitText("32 min · 22.5 km")
+                    awaitText("Use current location")
+                    swipe("route details", down = true)
+                    await("Route details stayed visible after a downward swipe") { findText("Use current location") == null }
+                    awaitText("route details")
                 }
             } finally {
                 runBlocking {

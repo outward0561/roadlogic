@@ -24,6 +24,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -185,17 +186,18 @@ class OsmSignalAndroidTest {
     }
 
     @Test fun chunkedResponseIsSizeLimited() = runBlocking {
-        val subject = loader(client {
+        val subject = OsmSignalHttpClient(client {
             response(it).newBuilder().body(object : ResponseBody() {
-                private val buffer = Buffer().write(ByteArray(OsmSignalLoader.MAX_BYTES.toInt() + 1))
+                private val buffer = Buffer().writeUtf8(xml)
                 override fun contentType() = "application/xml".toMediaType()
                 override fun contentLength() = -1L
                 override fun source(): BufferedSource = buffer
             }).build()
-        })
-        assertTrue(subject.load(bounds).isEmpty())
-        assertFalse(file.exists())
-        assertTrue(subject.error.value!!.contains("too large"))
+        }, { time })
+        val request = Request.Builder().url("https://api.openstreetmap.org/api/0.6/map").build()
+        val failure = runCatching { subject.download(request, maximumBytes = 32) }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals("OpenStreetMap response is too large", failure?.message)
     }
 
     @Test fun cancelledOldAreaCannotOverwriteNewArea() = runBlocking {
