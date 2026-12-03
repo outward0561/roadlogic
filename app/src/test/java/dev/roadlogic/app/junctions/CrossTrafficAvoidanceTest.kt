@@ -412,6 +412,29 @@ class CrossTrafficAvoidanceTest {
         assertEquals("signal", finalRoutes.first().id)
     }
 
+    @Test fun twoFewerSignalsAndMoreRoundaboutsDoNotJustifyFiveMoreMinutesWithTheSameCrossings() {
+        val quicker = route("quicker", listOf(south, centre, east), 1_620.0 - 35 * 13)
+        val slower = route("slower", listOf(west, north, east), 1_920.0 - 33 * 13)
+        val signals = mapOf(quicker.id to 35, slower.id to 33).mapValues { (_, count) ->
+            JunctionAnalysis(List(count) { index -> MappedSignal(null, (index + 1.0) / (count + 1), 1) }, 0)
+        }
+        val candidates = JunctionSelector.annotateRoutes(listOf(slower, quicker), signals, JunctionSettings())!!
+        val noCrossings = candidates.associate { it.id to analysis(0, 0.0, 0.0) }
+        val ranked = CrossTrafficSelector.rank(
+            routes = candidates,
+            analyses = noCrossings,
+            settings = CrossTrafficSettings(),
+            standard = listOf(candidates[1]),
+            roundaboutsByRoute = mapOf(slower.id to 12),
+            preferRoundabouts = true,
+        )
+
+        assertEquals(listOf(quicker.id, slower.id), ranked.map { it.id })
+        assertEquals(1_620.0, ranked.first().estimatedDurationSeconds, 0.0)
+        assertEquals(300.0, ranked[1].estimatedDurationSeconds - ranked[0].estimatedDurationSeconds, 0.0)
+        assertEquals(30.0, ranked[0].signalDelay!!.expectedSeconds - ranked[1].signalDelay!!.expectedSeconds, 0.0)
+    }
+
     private fun analysis(count: Int, expected: Double, additional: Double) = CrossTrafficRouteAnalysis(
         List(count) { index ->
             CrossTrafficPassage(

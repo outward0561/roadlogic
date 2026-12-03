@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.roadlogic.app.routing.RoutingMode
 import dev.roadlogic.app.voice.AndroidNavigationVoice
 import dev.roadlogic.app.voice.VoiceId
 import java.net.InetAddress
@@ -103,6 +104,59 @@ class RoadLogicUiTest {
                 }
             } finally {
                 runBlocking { settings.setRoutingServerUrl(previousUrl) }
+                junctions.edit().putBoolean("enabled", previousSignals).putBoolean("avoidCrossTraffic", previousCrossings).commit()
+            }
+        }
+    }
+
+    @Test
+    fun routeOptionsShowTimeAndDistanceAndIdentifyTheRecommendation() {
+        val settings = SettingsRepository(context)
+        val previous = runBlocking { settings.settings.first() }
+        val junctions = context.getSharedPreferences("junction_preferences", 0)
+        val previousSignals = junctions.getBoolean("enabled", true)
+        val previousCrossings = junctions.getBoolean("avoidCrossTraffic", true)
+        val alternateTrip = """
+            {"summary":{"length":22.531,"time":1920},"legs":[{"shape":"??_kiF_af@_af@or_F"}]}
+        """.trimIndent()
+        LocalRouter("??_etB_vgC_g{Co}}B", lengthKm = 21.243, timeSeconds = 1620, alternateTrip = alternateTrip).use { router ->
+            try {
+                runBlocking {
+                    settings.setRoutingServerUrl(router.url)
+                    settings.setRoutingPreferences(previous.routingPreferences.copy(mode = RoutingMode.FASTEST))
+                    settings.setTrafficEnabled(false)
+                    settings.setUnits(DistanceUnits.IMPERIAL)
+                }
+                junctions.edit().putBoolean("enabled", false).putBoolean("avoidCrossTraffic", false).commit()
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    lateinit var model: AppViewModel
+                    scenario.onActivity { activity ->
+                        model = ViewModelProvider(activity, AppViewModel.Factory(context))[AppViewModel::class.java]
+                    }
+                    await { model.settings.value.routingServerUrl == router.url }
+                    scenario.onActivity {
+                        model.setManualOrigin(Coordinates(0.0, 0.0))
+                        model.selectDestination(Coordinates(0.14, 0.135))
+                    }
+                    click("Show route details")
+                    awaitText("Route 1 · Recommended")
+                    awaitText("27 min · 13.2 mi")
+                    awaitText("Route 2 · 5 min slower")
+                    awaitText("32 min · 14.0 mi")
+                    click("Route 2 · 5 min slower")
+                    awaitText("14.0 mi • Arrive")
+                    awaitText("Route 1 · Recommended")
+                    scenario.onActivity { model.setUnits(DistanceUnits.METRIC) }
+                    awaitText("27 min · 21.2 km")
+                    awaitText("32 min · 22.5 km")
+                }
+            } finally {
+                runBlocking {
+                    settings.setRoutingServerUrl(previous.routingServerUrl)
+                    settings.setRoutingPreferences(previous.routingPreferences)
+                    settings.setTrafficEnabled(previous.trafficEnabled)
+                    settings.setUnits(previous.units)
+                }
                 junctions.edit().putBoolean("enabled", previousSignals).putBoolean("avoidCrossTraffic", previousCrossings).commit()
             }
         }
@@ -307,18 +361,23 @@ class RoadLogicUiTest {
         return null
     }
 
-    private class LocalRouter(shape: String = "obobcB~dkrBwQ_Xg^o}@") : AutoCloseable {
+    private class LocalRouter(
+        shape: String = "obobcB~dkrBwQ_Xg^o}@",
+        lengthKm: Double = 0.2,
+        timeSeconds: Int = 60,
+        alternateTrip: String? = null,
+    ) : AutoCloseable {
         private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${server.localPort}"
         private val json = """
-            {"trip":{"summary":{"length":0.2,"time":60},"legs":[{
+            {"trip":{"summary":{"length":$lengthKm,"time":$timeSeconds},"legs":[{
               "shape":"$shape",
               "maneuvers":[
                 {"type":1,"instruction":"Head north.","begin_shape_index":0,"length":0.05},
                 {"type":26,"instruction":"Take the third exit.","begin_shape_index":1,"length":0.15,"roundabout_exit_count":3,
                  "lanes":[{"directions":2},{"directions":64,"active":64}]}
               ]
-            }]}}
+            }]}${alternateTrip?.let { ",\"alternates\":[{\"trip\":$it}]" }.orEmpty()}}
         """.trimIndent().toByteArray()
 
         private val worker = thread(isDaemon = true, name = "valhalla-test-server") {

@@ -207,7 +207,6 @@ internal class CrossTrafficWaitModel(
 
 /** Strongly prefers lower crossing risk, but never selects an alternative beyond the real-time cap. */
 object CrossTrafficSelector {
-    private const val MINIMUM_RISK_IMPROVEMENT_SECONDS = 15.0
     private const val ROUNDABOUT_PREFERENCE_SECONDS = 5.0
 
     fun rank(
@@ -261,31 +260,29 @@ object CrossTrafficSelector {
         val withinLimit = preferred.filter {
             (baseline.hasToll || !it.hasToll) && realisticDuration(it) - baselineTime <= maximum + 1e-6
         }
-        val riskOrder = compareBy<RoutePlan> { it.crossTraffic!!.junctionCount }
-            .thenBy { preferenceScore(it, roundaboutsByRoute, preferRoundabouts) }
+        val routeOrder = compareBy<RoutePlan> { it.crossTraffic!!.junctionCount }
+            .thenBy { route ->
+                // Waiting already included in the ETA should not move an equal-crossing route
+                // ahead of a faster one. Cap the roundabout preference across the whole route.
+                val roundaboutCredit = if (preferRoundabouts && (roundaboutsByRoute[route.id] ?: 0) > 0) {
+                    ROUNDABOUT_PREFERENCE_SECONDS
+                } else 0.0
+                route.estimatedDurationSeconds - roundaboutCredit
+            }
+            .thenBy { it.estimatedDurationSeconds }
+            .thenBy { it.crossTraffic!!.preferenceCostSeconds }
             .thenByDescending { if (preferRoundabouts) roundaboutsByRoute[it.id] ?: 0 else 0 }
-            .thenBy(::realisticDuration)
             .thenBy { it.distanceMetres }
         val withoutReversals = withinLimit.filterNot(RoutePlan::hasEarlyDoubleBack)
         val alternativesToCompare = withoutReversals.ifEmpty { withinLimit }
-        val leastRisk = alternativesToCompare.minWithOrNull(riskOrder) ?: baseline
-        val baselineRisk = preferenceScore(baseline, roundaboutsByRoute, preferRoundabouts)
-        val leastRiskScore = preferenceScore(leastRisk, roundaboutsByRoute, preferRoundabouts)
-        val roundaboutPreferenceBreaksTie = preferRoundabouts &&
-            (roundaboutsByRoute[leastRisk.id] ?: 0) > (roundaboutsByRoute[baseline.id] ?: 0) &&
-            baselineRisk - leastRiskScore >= -1e-6
-        val selected = if (baseline.id != leastRisk.id &&
-            (baseline !in alternativesToCompare ||
-                leastRisk.crossTraffic!!.junctionCount < baseline.crossTraffic!!.junctionCount ||
-                baselineRisk - leastRiskScore >= MINIMUM_RISK_IMPROVEMENT_SECONDS || roundaboutPreferenceBreaksTie)
-        ) {
-            leastRisk
-        } else baseline
+        val ranked = alternativesToCompare.sortedWith(routeOrder).ifEmpty { listOf(baseline) }
+        val selected = ranked.first()
 
         val selectedCrossings = selected.crossTraffic!!.junctionCount
         // All routes offered in the preview must meet the same crossing preference.
-        val alternatives = alternativesToCompare.filter { it.id != selected.id && it.crossTraffic!!.junctionCount == selectedCrossings }
-        return (listOf(selected) + alternatives.sortedWith(riskOrder)).map { route ->
+        val choices = ranked.filter { it.crossTraffic!!.junctionCount == selectedCrossings }
+        val quickestChoice = choices.minOf { it.estimatedDurationSeconds }
+        return choices.map { route ->
             val analysis = route.crossTraffic?.copy(detourFromStandardSeconds = realisticDuration(route) - baselineTime)
             val avoidedCrossings = (baseline.crossTraffic?.junctionCount ?: 0) - (route.crossTraffic?.junctionCount ?: 0)
             val addedRoundabouts = (roundaboutsByRoute[route.id] ?: 0) - (roundaboutsByRoute[baseline.id] ?: 0)
@@ -296,9 +293,9 @@ object CrossTrafficSelector {
                     "Standard route kept. No checked route reduced crossing risk within your ${settings.maximumExtraMinutes}-minute limit."
                 route.id == selected.id && route.id != baseline.id && avoidedCrossings > 0 ->
                     "Recommended to avoid $avoidedCrossings mapped busy-road crossing${if (avoidedCrossings == 1) "" else "s"} within the ${settings.maximumExtraMinutes}-minute detour limit${if (addedRoundabouts > 0) ", using an unsignalised roundabout" else ""}."
-                route.id == selected.id && route.id != baseline.id && addedRoundabouts > 0 ->
-                    "Recommended with $addedRoundabouts more mapped unsignalised roundabout${if (addedRoundabouts == 1) "" else "s"}, within the ${settings.maximumExtraMinutes}-minute detour limit."
-                route.id == selected.id && route.id != baseline.id -> "Recommended to reduce estimated busy-road crossing risk within the ${settings.maximumExtraMinutes}-minute detour limit."
+                route.id == selected.id && route.estimatedDurationSeconds > quickestChoice ->
+                    "Recommended for a mapped unsignalised roundabout with a similar estimated journey time."
+                route.id == selected.id -> "Quickest estimated journey among the routes that meet your crossing preference."
                 route.id == baseline.id -> "Standard route."
                 else -> "Alternative with ${analysis?.junctionCount ?: 0} mapped busy-road crossing${if (analysis?.junctionCount == 1) "" else "s"}."
             }, crossTraffic = analysis)
@@ -306,11 +303,4 @@ object CrossTrafficSelector {
     }
 
     private fun realisticDuration(route: RoutePlan): Double = route.realisticDurationSeconds
-
-    private fun preferenceScore(
-        route: RoutePlan,
-        roundaboutsByRoute: Map<String, Int>,
-        preferRoundabouts: Boolean,
-    ): Double = (route.crossTraffic?.preferenceCostSeconds ?: Double.POSITIVE_INFINITY) -
-        if (preferRoundabouts) (roundaboutsByRoute[route.id] ?: 0).coerceAtLeast(0) * ROUNDABOUT_PREFERENCE_SECONDS else 0.0
 }

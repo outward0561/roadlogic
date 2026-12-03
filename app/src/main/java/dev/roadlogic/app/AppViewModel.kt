@@ -70,6 +70,7 @@ data class JunctionPreviewStatus(
     val notice: String? = null,
     val snapshotDate: String? = null,
     val checkingCrossings: Boolean = false,
+    val recommendedRouteId: String? = null,
 )
 
 class AppViewModel(private val context: Context) : ViewModel() {
@@ -518,6 +519,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                 mutableRouteIndex.value = selectedRoutes.indexOfFirst { it.id == chosenId }.coerceAtLeast(0)
                 mutableJunctionPreview.value = JunctionPreviewStatus(
                     notice = recommendation.notice, snapshotDate = recommendation.bundledDate,
+                    recommendedRouteId = recommendation.routes.firstOrNull()?.id,
                 )
                 if (planningPreview && recommendation.trafficRoadways.isNotEmpty()) {
                     surveyRefreshJob = viewModelScope.launch {

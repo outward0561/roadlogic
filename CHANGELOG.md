@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Show distance, estimated duration, and the recommendation on each route option. The signal breakdown uses the same base driving estimate as the displayed ETA.
+- Rank routes with the same number of difficult crossings by total journey time. Unsignalised roundabouts can tip a close comparison by up to five seconds per route.
+
 ## 1.0.1
 
 - Start route recovery after two fresh fixes confirm a missed turn. Use the vehicle’s course and check nearby mapped junctions before showing new directions.

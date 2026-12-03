@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -155,7 +154,7 @@ fun RoutePreviewSheet(
                         if (route != null) {
                             Text(formatDuration(route.estimatedDurationSeconds), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             val eta = formatArrival(System.currentTimeMillis() + (route.estimatedDurationSeconds * 1_000).toLong())
-                            Text("${formatDistance(route.distanceMetres, units)} • Arrive $eta", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${formatDistance(route.distanceMetres, units)} • Arrive $eta", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else if (checking) {
                             Text("Calculating route…", style = MaterialTheme.typography.bodyMedium)
                         }
@@ -180,25 +179,35 @@ fun RoutePreviewSheet(
                 ) {
                     if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
                     if (alternatives.size > 1) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            alternatives.forEachIndexed { index, alternative ->
-                                FilterChip(
-                                    selected = index == selectedIndex,
-                                    enabled = !checking,
-                                    onClick = { model.selectRoute(index) },
-                                    label = {
-                                        Column(Modifier.padding(vertical = 5.dp)) {
-                                            Text("Route ${index + 1} • ${formatDuration(alternative.estimatedDurationSeconds)}")
-                                            alternative.signalDelay?.let {
-                                                Text("${it.junctionCount} signals • ${formatSignalWait(it.expectedSeconds)} estimated wait", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                            alternative.crossTraffic?.takeIf { it.dataAvailable }?.let {
-                                                Text("${it.junctionCount} difficult crossings", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                        }
-                                    },
-                                )
+                        val quickest = alternatives.minOf { it.estimatedDurationSeconds }
+                        alternatives.forEachIndexed { index, alternative ->
+                            val slowerBy = alternative.estimatedDurationSeconds - quickest
+                            val title = buildString {
+                                append("Route ${index + 1}")
+                                if (alternative.id == junctionPreview.recommendedRouteId) append(" · Recommended")
+                                if (slowerBy >= 60) append(" · ${formatDuration(slowerBy)} slower")
                             }
+                            FilterChip(
+                                selected = index == selectedIndex,
+                                enabled = !checking,
+                                onClick = { model.selectRoute(index) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = {
+                                    Column(Modifier.padding(vertical = 6.dp)) {
+                                        Text(title, style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            "${formatDuration(alternative.estimatedDurationSeconds)} · ${formatDistance(alternative.distanceMetres, units)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                        alternative.signalDelay?.let {
+                                            Text("${it.junctionCount} signals · ${formatSignalWait(it.expectedSeconds)} estimated wait", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        alternative.crossTraffic?.takeIf { it.dataAvailable }?.let {
+                                            Text("${it.junctionCount} difficult crossings", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
                     Text("From ${originLabel ?: origin?.display() ?: "current location"}", style = MaterialTheme.typography.titleSmall)
@@ -288,7 +297,7 @@ private fun RouteDetails(
         Text("${delay.junctionCount} estimated signal junctions · ${formatSignalWait(delay.expectedSeconds)} expected wait",
             style = MaterialTheme.typography.bodySmall)
         if (route.usesStockValhallaSpeeds) {
-            Text("Router time ${formatDuration(route.durationSeconds)} · ${formatSignalWait(delay.additionalSeconds)} added",
+            Text("Driving estimate ${formatDuration(route.drivingDurationSeconds)} · ${formatSignalWait(delay.additionalSeconds)} added to ETA",
                 style = MaterialTheme.typography.labelSmall)
         }
         if (delay.uncertainJunctions > 0) {
