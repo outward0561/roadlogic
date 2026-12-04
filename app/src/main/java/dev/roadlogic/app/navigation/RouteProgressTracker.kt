@@ -3,6 +3,7 @@ package dev.roadlogic.app.navigation
 import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.routing.RouteManeuver
 import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.lanes.ManeuverLaneGuidance
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -23,6 +24,16 @@ data class NavigationProgress(
     val speedLimitMetresPerSecond: Double? = null,
     val positionUncertain: Boolean = false,
     val routeBearingDegrees: Double? = null,
+    val laneGuidance: ManeuverLaneGuidance? = null,
+    val laneDecisionDistanceMetres: Double? = null,
+    val laneDecisionKey: String? = null,
+    val activeLegIndex: Int = 0,
+    val arrivedLegIndices: List<Int> = emptyList(),
+    val distanceToNextStopMetres: Double? = null,
+    val durationToNextStopSeconds: Double? = null,
+    val nextStopArrivalMillis: Long? = null,
+    val matchedPosition: Coordinates? = null,
+    val confirmedDistanceAlongMetres: Double = 0.0,
 )
 
 class RouteProgressTracker(private var route: RoutePlan) {
@@ -31,6 +42,12 @@ class RouteProgressTracker(private var route: RoutePlan) {
     private var distantFixes = 0
     private var lastFixTimeMillis: Long? = null
     private var lastMatchedTimeMillis: Long? = null
+    private var paceAnchorDistance = 0.0
+    private var paceAnchorTimeMillis: Long? = null
+    private val paceRatios = ArrayDeque<Double>()
+    private var activeLegIndex = 0
+    private val legEnds: List<Double>
+        get() = route.legs.map { cumulative.getOrElse(it.endShapeIndex) { geometryLengthMetres } }
     val geometryLengthMetres: Double get() = cumulative.last()
 
     fun updateEstimate(updated: RoutePlan) {
@@ -66,6 +83,7 @@ class RouteProgressTracker(private var route: RoutePlan) {
         fixTimeMillis: Long? = null,
         fresh: Boolean = true,
     ): NavigationProgress {
+        lastArrivedLegIndices = emptyList()
         val elapsed = fixTimeMillis?.let { at -> lastMatchedTimeMillis?.let { (at - it) / 1_000.0 } }
         val searchAhead = if (elapsed == null) 400.0 else (120 + elapsed * 42).coerceIn(120.0, 1_500.0)
         val start = if (fixTimeMillis == null) 1 else segmentAt(alongMetres - 35.0)
@@ -84,15 +102,25 @@ class RouteProgressTracker(private var route: RoutePlan) {
                 distantFixes = (distantFixes + 1).coerceAtMost(2)
             } else {
                 distantFixes = 0
+                val previousAlong = alongMetres
                 alongMetres = max(alongMetres, nearest.distanceAlongMetres)
+                val newlyArrived = mutableListOf<Int>()
+                while (activeLegIndex < legEnds.lastIndex && alongMetres >= legEnds[activeLegIndex] - 8.0) {
+                    newlyArrived += activeLegIndex
+                    activeLegIndex++
+                }
+                if (newlyArrived.isNotEmpty()) lastArrivedLegIndices = newlyArrived
+                else lastArrivedLegIndices = emptyList()
+                recordPace(previousAlong, fixTimeMillis)
                 lastMatchedTimeMillis = fixTimeMillis
             }
         }
         val uncertain = !usableFix || away || distantFixes > 0
         val remaining = (geometryLengthMetres - alongMetres).coerceAtLeast(0.0)
         val fraction = alongMetres / geometryLengthMetres
-        val drivingRemaining = route.roadSpeedEstimate?.remainingSeconds(alongMetres)
+        val drivingRemaining = (route.roadSpeedEstimate?.remainingSeconds(alongMetres)
             ?: route.durationSeconds * remaining / geometryLengthMetres
+            ) * paceMultiplier()
         val duration = drivingRemaining +
             (route.signalDelay?.additionalSecondsRemaining(fraction) ?: 0.0) +
             (if (route.usesStockValhallaSpeeds) route.crossTraffic?.additionalSecondsRemaining(fraction) ?: 0.0 else 0.0)
@@ -106,6 +134,17 @@ class RouteProgressTracker(private var route: RoutePlan) {
                 (cumulative[it.beginShapeIndex] - alongMetres).coerceAtLeast(0.0)
             }
         } else null
+        val laneDecision = route.laneDecisions.firstOrNull { it.distanceAlongMetres >= alongMetres - 8.0 }
+        val nextLaneGuidance = laneDecision?.guidance ?: next?.laneGuidance
+        val distanceToLaneDecision = laneDecision?.let { (it.distanceAlongMetres - alongMetres).coerceAtLeast(0.0) }
+            ?: distanceToNext
+        val currentLegEnd = legEnds.getOrNull(activeLegIndex) ?: geometryLengthMetres
+        val distanceToNextStop = (currentLegEnd - alongMetres).coerceAtLeast(0.0)
+        val currentLeg = route.legs.getOrNull(activeLegIndex)
+        val currentLegStart = currentLeg?.let { cumulative.getOrElse(it.startShapeIndex) { 0.0 } } ?: 0.0
+        val durationToNextStop = durationToNextStop(alongMetres, currentLegStart, currentLegEnd, currentLeg)
+        val arrivedNow = lastArrivedLegIndices
+        val isComplete = !uncertain && remaining < 15.0 && distanceBetween(position, route.points.last()) < 25.0
         return NavigationProgress(
             distanceRemainingMetres = remaining,
             durationRemainingSeconds = duration,
@@ -115,13 +154,97 @@ class RouteProgressTracker(private var route: RoutePlan) {
             followingJunctionDistanceMetres = followingDistance,
             maneuverKey = next?.let { "${route.id}:${it.beginShapeIndex}:${it.type}" },
             offRoute = distantFixes >= 2,
-            completed = !uncertain && remaining < 15.0 && distanceBetween(position, route.points.last()) < 25.0,
+            completed = isComplete,
             projectedDistanceAlongMetres = nearest.distanceAlongMetres,
             distanceFromRouteMetres = nearest.distanceFromRouteMetres,
             speedLimitMetresPerSecond = route.roadSpeedEstimate?.speedLimitAt(alongMetres).takeUnless { uncertain },
             positionUncertain = uncertain,
             routeBearingDegrees = forwardBearing(alongMetres),
+            laneGuidance = nextLaneGuidance,
+            laneDecisionDistanceMetres = distanceToLaneDecision,
+            laneDecisionKey = laneDecision?.let { "${route.id}:lane:${it.distanceAlongMetres}" }
+                ?: next?.let { "${route.id}:maneuver:${it.beginShapeIndex}" },
+            activeLegIndex = activeLegIndex,
+            arrivedLegIndices = arrivedNow,
+            distanceToNextStopMetres = distanceToNextStop,
+            durationToNextStopSeconds = durationToNextStop,
+            nextStopArrivalMillis = nowMillis + (durationToNextStop * 1_000).toLong(),
+            matchedPosition = pointAt(alongMetres),
+            confirmedDistanceAlongMetres = alongMetres,
         )
+    }
+
+    private var lastArrivedLegIndices: List<Int> = emptyList()
+
+    private fun recordPace(previousAlong: Double, fixTimeMillis: Long?) {
+        val time = fixTimeMillis ?: return
+        if (paceAnchorTimeMillis == null) {
+            paceAnchorTimeMillis = time
+            paceAnchorDistance = alongMetres
+            return
+        }
+        val distance = alongMetres - paceAnchorDistance
+        val elapsed = (time - requireNotNull(paceAnchorTimeMillis)) / 1_000.0
+        if (distance >= 120.0 && elapsed in 8.0..180.0) {
+            val expected = durationBetween(paceAnchorDistance, alongMetres)
+            if (expected > 0.0) {
+                paceRatios.addLast((elapsed / expected).coerceIn(0.55, 2.5))
+                while (paceRatios.size > 6) paceRatios.removeFirst()
+            }
+            paceAnchorTimeMillis = time
+            paceAnchorDistance = alongMetres
+        } else if (elapsed > 180.0 || alongMetres < previousAlong) {
+            paceAnchorTimeMillis = time
+            paceAnchorDistance = alongMetres
+        }
+    }
+
+    private fun paceMultiplier(): Double = paceRatios.takeIf { it.isNotEmpty() }?.average()?.coerceIn(0.65, 1.8) ?: 1.0
+
+    private fun durationBetween(startDistance: Double, endDistance: Double): Double {
+        val start = startDistance.coerceIn(0.0, geometryLengthMetres)
+        val end = endDistance.coerceIn(start, geometryLengthMetres)
+        val estimate = route.roadSpeedEstimate
+        if (estimate == null) return route.durationSeconds * (end - start) / geometryLengthMetres
+        val estimated = estimate.segments.sumOf { segment ->
+            val overlap = (minOf(segment.endDistanceMetres, end) - maxOf(segment.startDistanceMetres, start)).coerceAtLeast(0.0)
+            val length = segment.endDistanceMetres - segment.startDistanceMetres
+            if (length <= 0.0) 0.0 else segment.baseSeconds * overlap / length
+        }
+        return estimated.takeIf { it > 0.0 || end <= start }
+            ?: route.durationSeconds * (end - start) / geometryLengthMetres
+    }
+
+    private fun durationToNextStop(
+        along: Double,
+        legStart: Double,
+        legEnd: Double,
+        leg: dev.roadlogic.app.routing.RouteLeg?,
+    ): Double {
+        val end = legEnd.coerceIn(0.0, geometryLengthMetres)
+        val start = along.coerceIn(legStart.coerceIn(0.0, end), end)
+        val roadSeconds = if (route.roadSpeedEstimate != null) {
+            durationBetween(start, end)
+        } else if (leg != null && legEnd > legStart) {
+            leg.durationSeconds * (end - start) / (legEnd - legStart)
+        } else {
+            durationBetween(start, end)
+        }
+        return roadSeconds * paceMultiplier() + delayBetween(start, end)
+    }
+
+    private fun delayBetween(startDistance: Double, endDistance: Double): Double {
+        val startFraction = startDistance / geometryLengthMetres
+        val endFraction = endDistance / geometryLengthMetres
+        val signal = route.signalDelay?.let {
+            (it.additionalSecondsRemaining(startFraction) - it.additionalSecondsRemaining(endFraction)).coerceAtLeast(0.0)
+        } ?: 0.0
+        val crossing = if (route.usesStockValhallaSpeeds) {
+            route.crossTraffic?.let {
+                (it.additionalSecondsRemaining(startFraction) - it.additionalSecondsRemaining(endFraction)).coerceAtLeast(0.0)
+            } ?: 0.0
+        } else 0.0
+        return signal + crossing
     }
 
     private fun segmentAt(distance: Double): Int {

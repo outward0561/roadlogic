@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — smoother driving view and multi-stop trips (4 December 2026)
+
+- Smooth the GPS-matched vehicle marker between location fixes, follow the route bearing in a tilted driving camera, thicken the active route, and dim the travelled section.
+- Increase lane-diagram readability and enrich route lanes from Valhalla trace matching when an exact geometry match is returned.
+- Keep the driving summary high contrast and show the current stop's distance, remaining time and dynamically recalculated arrival alongside the final trip ETA.
+- Add ordered multi-stop planning with per-leg Valhalla alternatives, distinct route colors and matching stop-list color keys. Passing a stop along the chosen route announces it and advances the next-stop ETA.
+- Persist a paused trip locally. Resuming after app restart recalculates from the current GPS position to the remaining stops.
+- Added parser, composer, route-progress and polyline tests. Local JVM suite and debug APK build passed; visual and physical-device validation remains outstanding.
+
 ## 1.0.2
 
 - Show distance, estimated duration, and the recommendation on each route option. The signal breakdown uses the same base driving estimate as the displayed ETA.

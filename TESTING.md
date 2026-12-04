@@ -1,5 +1,11 @@
 # Testing
 
+## RoadLogic 1.0.3 driving presentation and multi-stop routing update (4 December 2026)
+
+The local offline build passed `testDebugUnitTest assembleDebug`: 157 JVM tests, zero failures, one optional live-router test skipped, and a non-empty 545,170,969-byte debug APK at `app/build/outputs/apk/debug/app-debug.apk`. New deterministic tests cover polyline encoding, multiple Valhalla trip legs and maneuver offsets, combining per-leg alternatives, trace-route lane parsing, and stop progression with per-leg ETA. SHA-256: `f721dc7929c96472d05b99ec4f13d3bc32a2c18d32cf9e2b1839b2c5248e4531`.
+
+No emulator or physical-device check was run for marker interpolation, line styling, visual lane guidance, stop arrival UI, or pause persistence. Valhalla trace-route lane enrichment is requested after route selection and falls back to existing maneuver lane data if the service does not return a matching trace. Stop progress is route-distance based; it does not claim a location-radius arrival check.
+
 ## RoadLogic 1.0.2
 
 The ranking regression compares a 27-minute route with 35 signals and a 32-minute route with 33 signals. Both have zero mapped difficult crossings. The 30-second difference in expected signal wait and the roundabout preference leave the 27-minute route ranked first. The route preview test checks that each option shows duration and mileage and that the recommendation stays labelled when the driver selects an alternative.

@@ -62,3 +62,8 @@ data class ManeuverLaneGuidance(
         }
     }
 }
+
+data class RouteLaneDecision(
+    val distanceAlongMetres: Double,
+    val guidance: ManeuverLaneGuidance,
+)

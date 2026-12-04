@@ -98,6 +98,12 @@ private fun MapScreen(
     val signalCoverage by model.signalCoverage.collectAsStateWithLifecycle()
     val destination by model.destination.collectAsStateWithLifecycle()
     val destinationLabel by model.destinationLabel.collectAsStateWithLifecycle()
+    val tripStops by model.tripStops.collectAsStateWithLifecycle()
+    val pausedTrip by model.pausedTrip.collectAsStateWithLifecycle()
+    val addingTripStop by model.addingTripStop.collectAsStateWithLifecycle()
+    val nextStopIndex by model.nextStopIndex.collectAsStateWithLifecycle()
+    val arrivalNotice by model.arrivalNotice.collectAsStateWithLifecycle()
+    val resumeStartRequest by model.resumeStartRequest.collectAsStateWithLifecycle()
     val searchForStart by model.searchForStart.collectAsStateWithLifecycle()
     val settings by model.settings.collectAsStateWithLifecycle()
     val roadZoneData by model.roadZoneData.collectAsStateWithLifecycle()
@@ -113,6 +119,9 @@ private fun MapScreen(
     val travelBearing by model.travelBearing.collectAsStateWithLifecycle()
     var recentreRequest by remember { mutableIntStateOf(0) }
     val selectedRoute = routes?.routes?.getOrNull(routeIndex)
+    LaunchedEffect(resumeStartRequest) {
+        if (resumeStartRequest > 0) startGpsNavigation()
+    }
     val driving = navigationMode != NavigationMode.NONE || progress?.completed == true
     var routeDetailsExpanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(destination) { routeDetailsExpanded = false }
@@ -134,6 +143,7 @@ private fun MapScreen(
         focusManager.clearFocus()
         searchOpen = false
         model.searchForStart.value = false
+        model.cancelAddingTripStop()
         model.updatePlaceSearchQuery("")
     }
     BackHandler(enabled = searching) { closeSearch() }
@@ -146,6 +156,8 @@ private fun MapScreen(
             location = simulatedFix ?: fix,
             destination = destination,
             route = selectedRoute,
+            tripStops = tripStops,
+            navigationProgress = progress,
             zoneGeoJson = roadZoneData?.geoJson.takeIf { settings.showRoadZones },
             onViewportChanged = { bounds -> if (!driving) model.loadSignalsForMap(bounds) },
             signalStatus = junctionDataError,
@@ -160,6 +172,7 @@ private fun MapScreen(
             onDestinationSelected = { point ->
                 if (!driving) {
                     if (searchForStart) model.setManualOrigin(point, "Map pin")
+                    else if (addingTripStop) model.addTripStop(point)
                     else model.selectDestination(point)
                     closeSearch()
                 }
@@ -172,6 +185,7 @@ private fun MapScreen(
             val currentFix = simulatedFix ?: fix
             if (driving) {
                 val status = when {
+                    arrivalNotice != null -> arrivalNotice
                     progress?.completed == true -> destinationLabel
                     routing -> "Recalculating route…"
                     progress?.offRoute == true -> routeError ?: "Finding a route ahead…"
@@ -191,7 +205,10 @@ private fun MapScreen(
                         units = settings.units,
                         mode = navigationMode,
                         speechEnabled = settings.spokenInstructions,
+                        nextStopLabel = tripStops.getOrNull(nextStopIndex)?.label,
+                        finalArrivalMillis = progress?.estimatedArrivalMillis.takeIf { tripStops.size > 1 },
                         onMute = { model.setSpokenInstructions(!settings.spokenInstructions) },
+                        onPause = model::pauseTrip,
                         onStop = stopGuidance,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -213,7 +230,7 @@ private fun MapScreen(
                             TextButton(onClick = { searchOpen = true }, modifier = Modifier.weight(1f)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     SearchIcon()
-                                    Text("Search destination", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                            Text(if (addingTripStop) "Search a stop" else "Search destination", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                             TextButton(onClick = onSettings) { Text("Settings") }
@@ -228,10 +245,19 @@ private fun MapScreen(
                             RecentreButton({ recentreRequest++ }, Modifier.align(Alignment.End))
                         }
                         MapCredit()
-                        if (point != null) {
+                        if (pausedTrip != null) {
+                            PausedTripSheet(
+                                stops = pausedTrip!!.stops,
+                                error = routeError,
+                                onResume = model::resumeTrip,
+                                onEnd = model::clearDestination,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (point != null) {
                             RoutePreviewSheet(
                                 model = model,
                                 destinationLabel = destinationLabel ?: "Map pin",
+                                tripStops = tripStops,
                                 location = fix,
                                 units = settings.units,
                                 canUseLocation = hasLocationPermission,
@@ -242,6 +268,12 @@ private fun MapScreen(
                                     model.updatePlaceSearchQuery("")
                                 },
                                 onStart = startGpsNavigation,
+                                onAddStop = {
+                                    model.beginAddTripStop()
+                                    searchOpen = true
+                                },
+                                onMoveStop = model::moveTripStop,
+                                onRemoveStop = model::removeTripStop,
                                 expanded = routeDetailsExpanded,
                                 onExpandedChange = { routeDetailsExpanded = it },
                                 zoneWarnings = zoneWarnings,

@@ -4,7 +4,9 @@ import dev.roadlogic.app.Coordinates
 import dev.roadlogic.app.junctions.RouteSignalDelay
 import dev.roadlogic.app.junctions.CrossTrafficRouteAnalysis
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
+import dev.roadlogic.app.lanes.RouteLaneDecision
 import dev.roadlogic.app.speed.RoadSpeedEstimate
+import java.util.UUID
 
 data class RouteManeuver(
     val type: Int,
@@ -20,6 +22,25 @@ data class RouteManeuver(
     val succinctSpokenInstruction: String? = null,
 ) {
     val isRoundabout: Boolean get() = type == 26
+}
+
+data class RouteLeg(
+    val index: Int,
+    val startShapeIndex: Int,
+    val endShapeIndex: Int,
+    val distanceMetres: Double,
+    val durationSeconds: Double,
+    val destination: Coordinates,
+)
+
+data class JourneyStop(
+    val id: String,
+    val label: String,
+    val coordinates: Coordinates,
+) {
+    companion object {
+        fun create(label: String, coordinates: Coordinates) = JourneyStop(UUID.randomUUID().toString(), label, coordinates)
+    }
 }
 
 enum class RoutingMode { FASTEST, BALANCED, MAIN_ROADS_PREFERRED, SHORTEST, CUSTOM }
@@ -67,6 +88,8 @@ data class RoutePlan(
     val signalDelay: RouteSignalDelay? = null,
     val crossTraffic: CrossTrafficRouteAnalysis? = null,
     val roadSpeedEstimate: RoadSpeedEstimate? = null,
+    val legs: List<RouteLeg> = emptyList(),
+    val laneDecisions: List<RouteLaneDecision> = emptyList(),
 ) {
     val drivingDurationSeconds get() = roadSpeedEstimate?.durationSeconds ?: durationSeconds
     val estimatedDurationSeconds get() = drivingDurationSeconds +

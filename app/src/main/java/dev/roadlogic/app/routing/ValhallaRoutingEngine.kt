@@ -9,6 +9,7 @@ import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneDirection
 import dev.roadlogic.app.lanes.LaneRecommendation
 import dev.roadlogic.app.lanes.ManeuverLaneGuidance
+import dev.roadlogic.app.lanes.RouteLaneDecision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -69,6 +70,28 @@ class ValhallaRoutingEngine(
         }
         if (candidates.isEmpty()) throw IllegalStateException("Routing failed: ${failures.firstOrNull() ?: "No route returned"}. Check internet access and the routing endpoint in Settings.")
         RouteBundle(candidates)
+    }
+
+    suspend fun loadLaneDecisions(route: RoutePlan): List<RouteLaneDecision> = withContext(Dispatchers.IO) {
+        val body = JsonObject().apply {
+            addProperty("encoded_polyline", Polyline6.encode(route.points))
+            addProperty("shape_match", "edge_walk")
+            addProperty("costing", "auto")
+            addProperty("format", "osrm")
+            addProperty("shape_format", "polyline6")
+            addProperty("turn_lanes", true)
+        }.toString().toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/trace_route").post(body)
+            .header("User-Agent", "RoadLogic/${BuildConfig.VERSION_NAME}")
+            .build()
+        if (usesPublicRouter) publicRouterSpacing.withLock {
+            lastPublicRequestNanos?.let { last ->
+                val waitMillis = 1_000L - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - last)
+                if (waitMillis > 0) delay(waitMillis)
+            }
+            lastPublicRequestNanos = System.nanoTime()
+        }
+        ValhallaLaneParser.parse(route, routePayload(request))
     }
 
     private suspend fun requestRoute(
@@ -258,6 +281,60 @@ class ValhallaRoutingEngine(
     }
 }
 
+internal object ValhallaLaneParser {
+    fun parse(route: RoutePlan, payload: String): List<RouteLaneDecision> {
+        val root = JsonParser.parseString(payload).asJsonObject
+        val match = root.getAsJsonArray("matchings")?.firstOrNull()?.asJsonObject ?: return emptyList()
+        val geometry = match.get("geometry")?.takeUnless { it.isJsonNull }?.asString ?: return emptyList()
+        if (Polyline6.decode(geometry) != route.points) return emptyList()
+        val distances = DoubleArray(route.points.size)
+        for (index in 1 until route.points.size) {
+            distances[index] = distances[index - 1] + routeDistance(route.points[index - 1], route.points[index])
+        }
+        val result = mutableListOf<RouteLaneDecision>()
+        match.getAsJsonArray("legs")?.forEach { legItem ->
+            legItem.asJsonObject.getAsJsonArray("steps")?.forEach { stepItem ->
+                stepItem.asJsonObject.getAsJsonArray("intersections")?.forEach { intersectionItem ->
+                    val intersection = intersectionItem.asJsonObject
+                    val geometryIndex = intersection.get("geometry_index")?.takeUnless { it.isJsonNull }?.asInt
+                        ?.takeIf { it in route.points.indices } ?: return@forEach
+                    val lanes = intersection.getAsJsonArray("lanes") ?: return@forEach
+                    if (lanes.size() == 0) return@forEach
+                    val recommendations = lanes.map { laneItem ->
+                        val lane = laneItem.asJsonObject
+                        val directions = lane.getAsJsonArray("indications")?.mapNotNull { value ->
+                            value.takeUnless { it.isJsonNull }?.asString?.let(LaneDirection::parse)
+                        }.orEmpty().ifEmpty { listOf(LaneDirection.UNKNOWN) }
+                        val active = lane.get("active")?.takeUnless { it.isJsonNull }?.asBoolean
+                        val valid = lane.get("valid")?.takeUnless { it.isJsonNull }?.asBoolean ?: active
+                        LaneRecommendation(directions, valid, active, null)
+                    }
+                    val confidence = when {
+                        recommendations.any { it.active == true && it.valid == true } -> LaneConfidence.HIGH
+                        recommendations.any { it.valid != null || it.directions.any { d -> d != LaneDirection.UNKNOWN } } -> LaneConfidence.MEDIUM
+                        else -> LaneConfidence.LOW
+                    }
+                    if (confidence != LaneConfidence.LOW) {
+                        result += RouteLaneDecision(
+                            distances[geometryIndex],
+                            ManeuverLaneGuidance(recommendations, confidence, "Valhalla mapped intersection data"),
+                        )
+                    }
+                }
+            }
+        }
+        return result.distinctBy { it.distanceAlongMetres to it.guidance.lanes }
+            .sortedBy { it.distanceAlongMetres }
+    }
+
+    private fun routeDistance(first: Coordinates, second: Coordinates): Double {
+        val latitude = Math.toRadians((first.latitude + second.latitude) / 2.0)
+        val north = (second.latitude - first.latitude) * 111_195.0
+        val east = (second.longitude - first.longitude) * 111_195.0 * kotlin.math.cos(latitude)
+        return kotlin.math.hypot(north, east)
+    }
+}
+
 internal class RouteHttpFailure(val code: Int, val retryAfterSeconds: Long?) : IOException("Routing server error $code")
 
 object ValhallaRouteParser {
@@ -273,31 +350,48 @@ object ValhallaRouteParser {
 
     private fun parseTrip(trip: JsonObject, index: Int, profile: RouteProfile): RoutePlan {
         val legs = trip.getAsJsonArray("legs") ?: error("Route has no legs")
-        require(legs.size() == 1) { "Only single-leg routes are supported" }
-        val leg = legs[0].asJsonObject
-        val shape = leg.requireString("shape")
-        val points = Polyline6.decode(shape)
         val summary = trip.requireObject("summary")
-        val maneuvers = leg.getAsJsonArray("maneuvers")?.map { item ->
-            val maneuver = item.asJsonObject
-            RouteManeuver(
-                type = maneuver.requireInt("type"),
-                instruction = maneuver.requireString("instruction"),
-                beginShapeIndex = maneuver.requireInt("begin_shape_index").also { require(it in points.indices) },
-                distanceMetres = maneuver.requireDouble("length") * 1_000.0,
-                roundaboutExitNumber = maneuver.get("roundabout_exit_count")?.takeUnless { it.isJsonNull }?.asInt?.takeIf { it > 0 },
-                laneGuidance = parseLaneGuidance(maneuver),
-                streetNames = maneuver.getAsJsonArray("street_names")?.mapNotNull { it.takeUnless { name -> name.isJsonNull }?.asString } ?: emptyList(),
-                endShapeIndex = maneuver.get("end_shape_index")?.takeUnless { it.isJsonNull }?.asInt
-                    ?.also { require(it in points.indices && it >= maneuver.requireInt("begin_shape_index")) }
-                    ?: maneuver.requireInt("begin_shape_index"),
-                durationSeconds = maneuver.doubleOrNull("time")?.takeIf { it.isFinite() && it >= 0.0 },
-                spokenInstruction = maneuver.textOrNull("verbal_pre_transition_instruction"),
-                succinctSpokenInstruction = maneuver.textOrNull("verbal_succinct_transition_instruction"),
-            )
-        } ?: emptyList()
+        require(legs.size() > 0) { "Route has no legs" }
+        val points = mutableListOf<Coordinates>()
+        val maneuvers = mutableListOf<RouteManeuver>()
+        val routeLegs = mutableListOf<RouteLeg>()
+        legs.forEachIndexed { legIndex, item ->
+            val leg = item.asJsonObject
+            val legPoints = Polyline6.decode(leg.requireString("shape"))
+            require(legPoints.size >= 2) { "Route leg has incomplete geometry" }
+            val sharedBoundary = points.lastOrNull() == legPoints.first()
+            val offset = if (sharedBoundary) points.lastIndex else points.size
+            val startIndex = if (sharedBoundary) points.lastIndex else points.size
+            if (sharedBoundary) points.addAll(legPoints.drop(1)) else points.addAll(legPoints)
+            val legSummary = leg.getAsJsonObject("summary")
+            val legDistance = legSummary?.doubleOrNull("length")?.times(1_000.0)
+                ?: summary.requireDouble("length") * 1_000.0 / legs.size()
+            val legDuration = legSummary?.doubleOrNull("time")
+                ?: summary.requireDouble("time") / legs.size()
+            routeLegs += RouteLeg(legIndex, startIndex, points.lastIndex, legDistance, legDuration, legPoints.last())
+            leg.getAsJsonArray("maneuvers")?.forEach { maneuverItem ->
+                val maneuver = maneuverItem.asJsonObject
+                val begin = maneuver.requireInt("begin_shape_index")
+                require(begin in legPoints.indices)
+                val end = maneuver.get("end_shape_index")?.takeUnless { it.isJsonNull }?.asInt ?: begin
+                require(end in legPoints.indices && end >= begin)
+                maneuvers += RouteManeuver(
+                    type = maneuver.requireInt("type"),
+                    instruction = maneuver.requireString("instruction"),
+                    beginShapeIndex = begin + offset,
+                    distanceMetres = maneuver.requireDouble("length") * 1_000.0,
+                    roundaboutExitNumber = maneuver.get("roundabout_exit_count")?.takeUnless { it.isJsonNull }?.asInt?.takeIf { it > 0 },
+                    laneGuidance = parseLaneGuidance(maneuver),
+                    streetNames = maneuver.getAsJsonArray("street_names")?.mapNotNull { it.takeUnless { name -> name.isJsonNull }?.asString } ?: emptyList(),
+                    endShapeIndex = end + offset,
+                    durationSeconds = maneuver.doubleOrNull("time")?.takeIf { it.isFinite() && it >= 0.0 },
+                    spokenInstruction = maneuver.textOrNull("verbal_pre_transition_instruction"),
+                    succinctSpokenInstruction = maneuver.textOrNull("verbal_succinct_transition_instruction"),
+                )
+            }
+        }
         return RoutePlan(
-            id = "valhalla-$profile-$index-${shape.hashCode()}",
+            id = "valhalla-$profile-$index-${points.hashCode()}",
             points = points,
             maneuvers = maneuvers,
             distanceMetres = summary.requireDouble("length") * 1_000.0,
@@ -307,6 +401,7 @@ object ValhallaRouteParser {
             hasToll = summary.booleanOrFalse("has_toll"),
             hasFerry = summary.booleanOrFalse("has_ferry"),
             routerCost = summary.doubleOrNull("cost"),
+            legs = routeLegs,
         ).also { require(it.distanceMetres >= 0 && it.durationSeconds >= 0) }
     }
 

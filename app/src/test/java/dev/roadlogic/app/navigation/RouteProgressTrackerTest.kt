@@ -9,6 +9,7 @@ import dev.roadlogic.app.junctions.CrossTrafficPassage
 import dev.roadlogic.app.junctions.CrossTrafficRouteAnalysis
 import dev.roadlogic.app.junctions.SignalWaitEstimate
 import dev.roadlogic.app.routing.RouteManeuver
+import dev.roadlogic.app.routing.RouteLeg
 import dev.roadlogic.app.routing.RoutePlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,6 +77,38 @@ class RouteProgressTrackerTest {
         val tracker = RouteProgressTracker(route)
         assertEquals(route.points.first(), tracker.pointAt(0.0))
         assertEquals(route.points.last(), tracker.pointAt(tracker.geometryLengthMetres))
+    }
+
+    @Test fun advancesToNextStopWhenTheVehiclePassesTheLegEndpoint() {
+        val points = listOf(
+            Coordinates(52.0, -1.0),
+            Coordinates(52.001, -1.0),
+            Coordinates(52.001, -0.999),
+        )
+        val multiStopRoute = route.copy(
+            id = "two-stop-route",
+            points = points,
+            maneuvers = emptyList(),
+            distanceMetres = 220.0,
+            durationSeconds = 120.0,
+            legs = listOf(
+                RouteLeg(0, 0, 1, 110.0, 40.0, points[1]),
+                RouteLeg(1, 1, 2, 110.0, 80.0, points[2]),
+            ),
+        )
+        val tracker = RouteProgressTracker(multiStopRoute)
+
+        tracker.update(points[0], 5f, fixTimeMillis = 1_000)
+        val atFirstStop = tracker.update(points[1], 5f, fixTimeMillis = 2_000)
+
+        assertEquals(1, atFirstStop.activeLegIndex)
+        assertEquals(listOf(0), atFirstStop.arrivedLegIndices)
+        assertTrue(atFirstStop.distanceToNextStopMetres!! in 60.0..80.0)
+        assertEquals(80.0, atFirstStop.durationToNextStopSeconds!!, 0.1)
+
+        val atFinalStop = tracker.update(points[2], 5f, fixTimeMillis = 3_000)
+        assertTrue(atFinalStop.completed)
+        assertTrue(atFinalStop.arrivedLegIndices.isEmpty())
     }
     @Test fun poorGpsCannotAdvanceOrDeclareArrival() {
         val tracker = RouteProgressTracker(route)

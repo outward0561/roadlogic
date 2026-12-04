@@ -2,6 +2,8 @@
 
 RoadLogic asks Valhalla for `turn_lanes` on route and recovery requests. Native responses encode markings, active directions and valid directions as bit masks. The driving banner shows mapped markings even when the router cannot recommend a specific lane. When Valhalla marks a lane active, RoadLogic highlights it and can include lane advice in the spoken preparation prompt.
 
+After a route is selected, RoadLogic also makes a bounded `trace_route` request and loads OSRM-format intersection lane records only when the returned geometry exactly matches the chosen route. This lets mapped lane guidance be available before GPS guidance starts. The request is cancellable when the destination or selected route changes; an unavailable or non-matching trace falls back to route maneuver lane data.
+
 
 The route parser accepts lane arrays attached to Valhalla manoeuvres. It preserves each lane's directions, `valid` and `active` flags, and destination text when supplied. Unknown direction strings remain visible as unknown markers rather than being converted into a guessed turn.
 

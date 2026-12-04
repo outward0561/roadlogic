@@ -41,6 +41,52 @@ class ValhallaRouteParserTest {
         )
     }
 
+    @Test fun parsesSeveralTripLegsAndOffsetsManeuversIntoSharedGeometry() {
+        val first = listOf(Coordinates(52.0, -1.0), Coordinates(52.001, -1.0))
+        val second = listOf(first.last(), Coordinates(52.001, -0.999))
+        val response = """
+            {"trip":{"summary":{"length":0.2,"time":120},"legs":[
+              {"summary":{"length":0.06,"time":40},"shape":"${Polyline6.encode(first)}","maneuvers":[
+                {"type":1,"instruction":"Reach stop one.","begin_shape_index":0,"end_shape_index":1,"length":0.06}]},
+              {"summary":{"length":0.14,"time":80},"shape":"${Polyline6.encode(second)}","maneuvers":[
+                {"type":1,"instruction":"Continue to stop two.","begin_shape_index":0,"end_shape_index":1,"length":0.14}]}
+            ]}}
+        """.trimIndent()
+
+        val route = ValhallaRouteParser.parse(response).routes.single()
+
+        assertEquals(listOf(first[0], first[1], second[1]), route.points)
+        assertEquals(2, route.legs.size)
+        assertEquals(0, route.legs[0].startShapeIndex)
+        assertEquals(1, route.legs[0].endShapeIndex)
+        assertEquals(1, route.legs[1].startShapeIndex)
+        assertEquals(2, route.legs[1].endShapeIndex)
+        assertEquals(40.0, route.legs[0].durationSeconds, 0.0)
+        assertEquals(80.0, route.legs[1].durationSeconds, 0.0)
+        assertEquals(listOf(0, 1), route.maneuvers.map { it.beginShapeIndex })
+    }
+
+    @Test fun matchesTraceRouteLaneDataToTheExactRouteGeometry() {
+        val route = ValhallaRouteParser.parse("""
+            {"trip":{"summary":{"length":0.2,"time":60},"legs":[{"shape":"$encodedShape","maneuvers":[]}]}}
+        """.trimIndent()).routes.single()
+        val trace = """
+            {"matchings":[{"geometry":"$encodedShape","legs":[{"steps":[{"intersections":[
+              {"geometry_index":1,"lanes":[
+                {"indications":["left"],"valid":false,"active":false},
+                {"indications":["straight"],"valid":true,"active":true}
+              ]}
+            ]}]}]}]}
+        """.trimIndent()
+
+        val decisions = ValhallaLaneParser.parse(route, trace)
+
+        assertEquals(1, decisions.size)
+        assertEquals(LaneConfidence.HIGH, decisions.single().guidance.confidence)
+        assertEquals(setOf(1), decisions.single().guidance.recommendedLaneIndices)
+        assertTrue(decisions.single().distanceAlongMetres > 0.0)
+    }
+
     @Test fun rejectsIncompleteGeometry() {
         assertThrows(IllegalArgumentException::class.java) { Polyline6.decode("abc") }
     }

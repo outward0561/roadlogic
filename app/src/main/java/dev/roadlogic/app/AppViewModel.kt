@@ -25,6 +25,9 @@ import dev.roadlogic.app.lanes.LaneConfidence
 import dev.roadlogic.app.lanes.LaneGuidancePreferences
 import dev.roadlogic.app.routing.RouteBundle
 import dev.roadlogic.app.routing.RoutePlan
+import dev.roadlogic.app.routing.JourneyStop
+import dev.roadlogic.app.routing.RouteLeg
+import dev.roadlogic.app.routing.TripRouteComposer
 import dev.roadlogic.app.routing.RecoveryRetry
 import dev.roadlogic.app.routing.RouteHttpFailure
 import dev.roadlogic.app.routing.RouteScorer
@@ -64,6 +67,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class NavigationMode { NONE, GPS, SIMULATION }
+private const val MAX_TRIP_STOPS = 10
+
+data class PausedTrip(val stops: List<JourneyStop>, val nextStopIndex: Int)
 
 data class JunctionPreviewStatus(
     val checking: Boolean = false,
@@ -74,6 +80,18 @@ data class JunctionPreviewStatus(
 )
 
 class AppViewModel(private val context: Context) : ViewModel() {
+    private val tripPreferences = context.getSharedPreferences("saved_trip", Context.MODE_PRIVATE)
+    private val restoredPausedTrip = runCatching {
+        com.google.gson.Gson().fromJson(tripPreferences.getString("paused", null), PausedTrip::class.java)
+    }.getOrNull()?.takeIf { it.stops.isNotEmpty() && it.nextStopIndex in it.stops.indices }
+    private val mutableTripStops = MutableStateFlow(restoredPausedTrip?.stops.orEmpty())
+    private val mutablePausedTrip = MutableStateFlow(restoredPausedTrip)
+    private val mutableAddingTripStop = MutableStateFlow(false)
+    private val mutableNextStopIndex = MutableStateFlow(restoredPausedTrip?.nextStopIndex ?: 0)
+    private val mutableRouteStopOffset = MutableStateFlow(restoredPausedTrip?.nextStopIndex ?: 0)
+    private val mutableArrivalNotice = MutableStateFlow<String?>(null)
+    private val mutableResumeStartRequest = MutableStateFlow(0)
+    private var pendingResumeStart = false
     private val searchPreferences = context.getSharedPreferences("place_search", Context.MODE_PRIVATE)
     private var recentPlaces = runCatching { com.google.gson.Gson().fromJson(searchPreferences.getString("recent", "[]"), Array<GeocodingResult>::class.java).toList() }.getOrDefault(emptyList())
     private val junctionRepository = dev.roadlogic.app.junctions.OsmJunctionRepository(context)
@@ -138,10 +156,13 @@ class AppViewModel(private val context: Context) : ViewModel() {
     private var gpsSessionId: Long? = null
     private var foregroundLocationEnabled = false
     private var arrivalJob: Job? = null
+    private var arrivalNoticeJob: Job? = null
+    private var laneFetchJob: Job? = null
+    private var laneFetchRouteId: String? = null
     private val trafficProvider: TrafficIncidentProvider = TflTrafficProvider()
-    private val mutableDestination = MutableStateFlow<Coordinates?>(null)
+    private val mutableDestination = MutableStateFlow(restoredPausedTrip?.stops?.lastOrNull()?.coordinates)
     val searchForStart = MutableStateFlow(false)
-    private val mutableDestinationLabel = MutableStateFlow<String?>(null)
+    private val mutableDestinationLabel = MutableStateFlow(restoredPausedTrip?.stops?.lastOrNull()?.label)
     private val mutablePlaceSearchQuery = MutableStateFlow("")
     private val mutablePlaceSearchState = MutableStateFlow<DestinationSearchState>(if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces))
     private val mutableLocationAvailable = MutableStateFlow(true)
@@ -180,6 +201,12 @@ class AppViewModel(private val context: Context) : ViewModel() {
 
     val destination = mutableDestination.asStateFlow()
     val destinationLabel = mutableDestinationLabel.asStateFlow()
+    val tripStops = mutableTripStops.asStateFlow()
+    val pausedTrip = mutablePausedTrip.asStateFlow()
+    val addingTripStop = mutableAddingTripStop.asStateFlow()
+    val nextStopIndex = mutableNextStopIndex.asStateFlow()
+    val arrivalNotice = mutableArrivalNotice.asStateFlow()
+    val resumeStartRequest = mutableResumeStartRequest.asStateFlow()
     val placeSearchQuery = mutablePlaceSearchQuery.asStateFlow()
     val placeSearchState = mutablePlaceSearchState.asStateFlow()
     val location = locationRepository.fix
@@ -243,7 +270,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
         }
         viewModelScope.launch {
             location.collect { fix ->
-                if (fix != null && mutableDestination.value != null && mutableManualOrigin.value == null && mutableRoutes.value == null && !mutableRouting.value && mutableRouteError.value == null) calculateRoute(fix.coordinates)
+                if (fix != null && mutablePausedTrip.value == null && mutableDestination.value != null && mutableManualOrigin.value == null && mutableRoutes.value == null && !mutableRouting.value && mutableRouteError.value == null) calculateRoute(fix.coordinates)
                 if (fix != null && isGpsNavigationActive && guidanceServiceRunning()) updateGpsProgress(fix)
             }
         }
@@ -285,9 +312,17 @@ class AppViewModel(private val context: Context) : ViewModel() {
         }
     }
     fun selectDestination(coordinates: Coordinates) {
+        pendingResumeStart = false
+        cancelLaneEnrichment()
         stopNavigation()
         mutableDestinationLabel.value = null
         cancelRoutePlanning()
+        mutableTripStops.value = listOf(JourneyStop.create("Map pin", coordinates))
+        mutablePausedTrip.value = null
+        mutableNextStopIndex.value = 0
+        mutableRouteStopOffset.value = 0
+        tripPreferences.edit().remove("paused").apply()
+        mutableAddingTripStop.value = false
         mutableDestination.value = coordinates
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
@@ -295,10 +330,18 @@ class AppViewModel(private val context: Context) : ViewModel() {
         if (mutableManualOrigin.value != null || location.value != null) calculateRoute()
     }
     fun clearDestination() {
+        pendingResumeStart = false
+        cancelLaneEnrichment()
         stopNavigation()
         mutableDestinationLabel.value = null
         cancelRoutePlanning()
         mutableDestination.value = null
+        mutableTripStops.value = emptyList()
+        mutablePausedTrip.value = null
+        mutableNextStopIndex.value = 0
+        mutableRouteStopOffset.value = 0
+        tripPreferences.edit().remove("paused").apply()
+        mutableAddingTripStop.value = false
         mutableRoutes.value = null
         mutableRouteTrafficState.value = null
         mutableRouteError.value = null
@@ -354,12 +397,83 @@ class AppViewModel(private val context: Context) : ViewModel() {
         if (searchForStart.value) {
             searchForStart.value = false
             setManualOrigin(result.coordinates, result.title)
+        } else if (mutableAddingTripStop.value) {
+            addTripStop(result.coordinates, result.title)
         } else {
             selectDestination(result.coordinates)
             mutableDestinationLabel.value = result.title
+            mutableTripStops.value = mutableTripStops.value.mapIndexed { index, stop ->
+                if (index == mutableTripStops.value.lastIndex) stop.copy(label = result.title) else stop
+            }
         }
     }
+
+    fun beginAddTripStop() {
+        if (mutableTripStops.value.size >= MAX_TRIP_STOPS) {
+            mutableRouteError.value = "A trip can have up to $MAX_TRIP_STOPS destinations."
+            return
+        }
+        mutableAddingTripStop.value = true
+        updatePlaceSearchQuery("")
+        mutablePlaceSearchState.value = if (recentPlaces.isEmpty()) DestinationSearchState.Idle else DestinationSearchState.Results(recentPlaces)
+    }
+
+    fun cancelAddingTripStop() {
+        mutableAddingTripStop.value = false
+    }
+
+    fun addTripStop(coordinates: Coordinates, label: String = "Map pin") {
+        pendingResumeStart = false
+        cancelLaneEnrichment()
+        val nextStops = (mutableTripStops.value + JourneyStop.create(label, coordinates)).take(MAX_TRIP_STOPS)
+        mutableTripStops.value = nextStops
+        mutableDestination.value = nextStops.last().coordinates
+        mutableDestinationLabel.value = nextStops.last().label
+        mutableAddingTripStop.value = false
+        mutablePausedTrip.value = null
+        mutableNextStopIndex.value = 0
+        mutableRouteStopOffset.value = 0
+        tripPreferences.edit().remove("paused").apply()
+        mutableRoutes.value = null
+        mutableRouteTrafficState.value = null
+        mutableRouteError.value = null
+        if (mutableManualOrigin.value != null || location.value != null) calculateRoute()
+    }
+
+    fun moveTripStop(fromIndex: Int, toIndex: Int) {
+        pendingResumeStart = false
+        cancelLaneEnrichment()
+        val stops = mutableTripStops.value.toMutableList()
+        if (fromIndex !in stops.indices || toIndex !in stops.indices) return
+        val item = stops.removeAt(fromIndex)
+        stops.add(toIndex, item)
+        mutableTripStops.value = stops
+        mutableNextStopIndex.value = 0
+        mutableRouteStopOffset.value = 0
+        mutableDestination.value = stops.lastOrNull()?.coordinates
+        mutableDestinationLabel.value = stops.lastOrNull()?.label
+        mutableRoutes.value = null
+        if (mutableDestination.value != null) calculateRoute()
+    }
+
+    fun removeTripStop(index: Int) {
+        pendingResumeStart = false
+        cancelLaneEnrichment()
+        val stops = mutableTripStops.value.toMutableList()
+        if (index !in stops.indices) return
+        stops.removeAt(index)
+        mutableTripStops.value = stops
+        mutableNextStopIndex.value = 0
+        mutableRouteStopOffset.value = 0
+        mutablePausedTrip.value = null
+        tripPreferences.edit().remove("paused").apply()
+        mutableDestination.value = stops.lastOrNull()?.coordinates
+        mutableDestinationLabel.value = stops.lastOrNull()?.label
+        mutableRoutes.value = null
+        if (stops.isEmpty()) clearDestination() else calculateRoute()
+    }
     fun setManualOrigin(coordinates: Coordinates?, label: String? = null) {
+        cancelLaneEnrichment()
         stopNavigation()
         cancelRoutePlanning()
         mutableManualOrigin.value = coordinates
@@ -374,6 +488,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
         chosenPreviewRouteId = route.id
         mutableRouteIndex.value = index
         mutableNavigationProgress.value = null
+        requestLaneEnrichment(route)
     }
 
     fun refreshRoutePreviewAfterSettings() {
@@ -400,7 +515,11 @@ class AppViewModel(private val context: Context) : ViewModel() {
         preferences: RoutingPreferences,
         trafficEnabled: Boolean = settings.value.trafficEnabled,
     ) {
-        val destination = mutableDestination.value ?: return
+        val destination = mutableTripStops.value.lastOrNull()?.coordinates ?: mutableDestination.value ?: return
+        val stopOffset = mutableNextStopIndex.value.coerceIn(0, (mutableTripStops.value.size - 1).coerceAtLeast(0))
+        val remainingStops = mutableTripStops.value.drop(stopOffset).ifEmpty {
+            listOf(JourneyStop.create(mutableDestinationLabel.value ?: "Destination", destination))
+        }
         val manualOrigin = mutableManualOrigin.value
         val fix = location.value
         val origin = originOverride ?: manualOrigin ?: fix?.coordinates
@@ -427,7 +546,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                     trafficLightAware = junctionOptions.enabled || crossTrafficOptions.enabled,
                     useStockValhallaSpeeds = junctionOptions.useStockValhallaSpeeds,
                 )
-                val candidates = engine.calculate(origin, destination, preferences = preferences)
+                val candidates = calculateTripCandidates(engine, origin, remainingStops, preferences)
                 var routesForScoring = candidates.routes
                 var trafficState: RouteTrafficState? = null
                 var incidents = emptyList<TrafficIncident>()
@@ -489,6 +608,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                         allowOnline = planningPreview,
                         exploreOppositeDeparture = exploreOppositeDeparture,
                         findAlternative = findAlternative@{ current, hint ->
+                            if (remainingStops.size > 1) return@findAlternative null
                             val candidate = engine.calculateAlternative(origin, destination, current.profile, preferences, hint)
                                 ?: return@findAlternative null
                             val closureMatches = permissibleDetourMatches(current, candidate, incidents) ?: return@findAlternative null
@@ -515,12 +635,18 @@ class AppViewModel(private val context: Context) : ViewModel() {
                 )
                 val bundle = candidates.copy(routes = selectedRoutes)
                 mutableRoutes.value = bundle
+                mutableRouteStopOffset.value = stopOffset
                 mutableRouteTrafficState.value = trafficState
                 mutableRouteIndex.value = selectedRoutes.indexOfFirst { it.id == chosenId }.coerceAtLeast(0)
+                selectedRoute()?.let(::requestLaneEnrichment)
                 mutableJunctionPreview.value = JunctionPreviewStatus(
                     notice = recommendation.notice, snapshotDate = recommendation.bundledDate,
                     recommendedRouteId = recommendation.routes.firstOrNull()?.id,
                 )
+                if (pendingResumeStart) {
+                    pendingResumeStart = false
+                    mutableResumeStartRequest.value++
+                }
                 if (planningPreview && recommendation.trafficRoadways.isNotEmpty()) {
                     surveyRefreshJob = viewModelScope.launch {
                         junctionRepository.refreshHistoricalTraffic(recommendation.trafficRoadways)
@@ -538,6 +664,64 @@ class AppViewModel(private val context: Context) : ViewModel() {
                 if (requestId == routeRequestId) mutableRouting.value = false
             }
         }
+    }
+
+    private suspend fun calculateTripCandidates(
+        engine: ValhallaRoutingEngine,
+        origin: Coordinates,
+        stops: List<JourneyStop>,
+        preferences: RoutingPreferences,
+        departureHeading: Double? = null,
+        firstProfile: dev.roadlogic.app.routing.RouteProfile? = null,
+    ): RouteBundle {
+        require(stops.isNotEmpty()) { "Add a destination to calculate this trip." }
+        if (stops.size == 1 && departureHeading == null) {
+            return engine.calculate(origin, stops.single().coordinates, preferences = preferences)
+        }
+        val optionsByLeg = mutableListOf<List<RoutePlan>>()
+        var legOrigin = origin
+        stops.forEachIndexed { index, stop ->
+            val legRoutes = if (index == 0 && departureHeading != null) {
+                engine.recover(
+                    legOrigin, stop.coordinates,
+                    firstProfile ?: dev.roadlogic.app.routing.RouteProfile.BALANCED,
+                    preferences, departureHeading, alternatives = true,
+                ).routes
+            } else {
+                engine.calculate(legOrigin, stop.coordinates, alternatives = 2, preferences = preferences).routes
+            }
+            optionsByLeg += legRoutes
+            legOrigin = stop.coordinates
+        }
+        val combined = TripRouteComposer.compose(optionsByLeg)
+        if (combined.isEmpty()) throw IOException("The routing service could not join the selected stops.")
+        return RouteBundle(combined)
+    }
+
+    private fun routeLegAsPlan(route: RoutePlan, leg: RouteLeg): RoutePlan {
+        val start = leg.startShapeIndex.coerceIn(0, route.points.lastIndex)
+        val end = leg.endShapeIndex.coerceIn(start + 1, route.points.lastIndex)
+        val points = route.points.subList(start, end + 1)
+        val startDistance = (0 until start).sumOf { distanceBetween(route.points[it], route.points[it + 1]) }
+        val endDistance = startDistance + (start until end).sumOf { distanceBetween(route.points[it], route.points[it + 1]) }
+        val maneuvers = route.maneuvers.filter { it.beginShapeIndex in start..end }.map {
+            it.copy(beginShapeIndex = it.beginShapeIndex - start, endShapeIndex = (it.endShapeIndex - start).coerceAtLeast(0))
+        }
+        return RoutePlan(
+            id = "${route.id}-leg-${leg.index}",
+            points = points,
+            maneuvers = maneuvers,
+            distanceMetres = leg.distanceMetres,
+            durationSeconds = leg.durationSeconds,
+            profile = route.profile,
+            hasHighway = route.hasHighway,
+            hasToll = route.hasToll,
+            hasFerry = route.hasFerry,
+            usesStockValhallaSpeeds = route.usesStockValhallaSpeeds,
+            legs = listOf(RouteLeg(0, 0, points.lastIndex, leg.distanceMetres, leg.durationSeconds, leg.destination)),
+            laneDecisions = route.laneDecisions.filter { it.distanceAlongMetres in startDistance..endDistance }
+                .map { it.copy(distanceAlongMetres = it.distanceAlongMetres - startDistance) },
+        )
     }
 
     private fun cancelRoutePlanning() {
@@ -587,6 +771,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
             calculateAdaptiveLaneGuidance(it, fix.speedMetresPerSecond, fix.accuracyMetres, settings.value.laneGuidancePreferences, fix.speedAccuracyMetresPerSecond)
         }
         voice.prepare()
+        requestLaneEnrichment(route)
         try {
             val intent = Intent(context, NavigationForegroundService::class.java)
                 .putExtra(NavigationForegroundService.EXTRA_SESSION, sessionId)
@@ -600,6 +785,10 @@ class AppViewModel(private val context: Context) : ViewModel() {
             mutableRouteError.value = "Allow location access to start GPS guidance."
             return false
         }
+        if (mutablePausedTrip.value != null) {
+            mutablePausedTrip.value = null
+            tripPreferences.edit().remove("paused").apply()
+        }
         return true
     }
 
@@ -610,6 +799,44 @@ class AppViewModel(private val context: Context) : ViewModel() {
         val routeTracker = RouteProgressTracker(route)
         tracker = routeTracker
         signalWaitRecorder.start(route.signalDelay?.waits.orEmpty(), routeTracker.geometryLengthMetres)
+    }
+
+    private fun requestLaneEnrichment(route: RoutePlan) {
+        if (route.laneDecisions.isNotEmpty()) {
+            if (laneFetchRouteId != null && laneFetchRouteId != route.id) cancelLaneEnrichment()
+            return
+        }
+        if (laneFetchJob?.isActive == true && laneFetchRouteId == route.id) return
+        laneFetchJob?.cancel()
+        laneFetchRouteId = route.id
+        laneFetchJob = viewModelScope.launch {
+            try {
+                val decisions = try {
+                    withTimeoutOrNull(18_000) {
+                        ValhallaRoutingEngine(settings.value.routingServerUrl).loadLaneDecisions(route)
+                    }.orEmpty()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val selected = selectedRoute()?.takeIf { it.id == route.id } ?: return@launch
+                if (decisions.isEmpty()) return@launch
+                val enriched = selected.copy(laneDecisions = decisions)
+                mutableRoutes.value = mutableRoutes.value?.let { bundle ->
+                    bundle.copy(routes = bundle.routes.map { if (it.id == route.id) enriched else it })
+                }
+                if (isGpsNavigationActive) tracker?.updateEstimate(enriched)
+            } finally {
+                if (laneFetchRouteId == route.id) laneFetchRouteId = null
+            }
+        }
+    }
+
+    private fun cancelLaneEnrichment() {
+        laneFetchJob?.cancel()
+        laneFetchJob = null
+        laneFetchRouteId = null
     }
 
     private fun guidanceServiceRunning() = NavigationForegroundService.state.value?.let {
@@ -626,6 +853,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
         mutableTravelBearing.value = travelCourse.lastHeading
         val progress = tracker?.match(fix, course, now) ?: return
         mutableNavigationProgress.value = progress
+        announcePassedTripStops(progress, speak = true)
         if (progress.completed && isUsableGuidanceFix(progress, fix, now)) {
             if (canSpeak() && voice.speak("You have arrived at your destination.", settings.value.voice) { finishArrival() }) {
                 arrivalJob = viewModelScope.launch {
@@ -669,9 +897,36 @@ class AppViewModel(private val context: Context) : ViewModel() {
             headingDegrees = course, fixTimeMillis = fix.elapsedRealtimeMillis, fresh = fix.isFresh(now),
         )
 
+    private fun announcePassedTripStops(progress: NavigationProgress, speak: Boolean) {
+        if (progress.positionUncertain) return
+        progress.arrivedLegIndices.forEach { routeLegIndex ->
+            val globalStopIndex = mutableRouteStopOffset.value + routeLegIndex
+            val stops = mutableTripStops.value
+            if (globalStopIndex < stops.lastIndex) {
+                mutableNextStopIndex.value = maxOf(mutableNextStopIndex.value, globalStopIndex + 1)
+                val reached = stops[globalStopIndex]
+                val next = stops[globalStopIndex + 1]
+                mutableArrivalNotice.value = "Reached stop ${globalStopIndex + 1} of ${stops.size} · ${reached.label}. Continuing to ${next.label}."
+                arrivalNoticeJob?.cancel()
+                arrivalNoticeJob = viewModelScope.launch {
+                    delay(12_000)
+                    mutableArrivalNotice.value = null
+                }
+                if (speak && canSpeak()) voice.speak(
+                    "You have arrived at ${reached.label}. Continue to ${next.label}.", settings.value.voice,
+                )
+            }
+        }
+    }
+
     private fun recoverRoute(fix: LocationFix, heading: Double?) {
         val destination = mutableDestination.value ?: return
         val current = selectedRoute() ?: return
+        val stops = mutableTripStops.value
+        val nextIndex = mutableNextStopIndex.value.coerceIn(0, (stops.size - 1).coerceAtLeast(0))
+        val remainingStops = stops.drop(nextIndex).ifEmpty { listOf(JourneyStop.create(mutableDestinationLabel.value ?: "Destination", destination)) }
+        val localLegIndex = (nextIndex - mutableRouteStopOffset.value).coerceAtLeast(0)
+        val followingLegs = current.legs.drop(localLegIndex + 1).map { routeLegAsPlan(current, it) }
         val app = settings.value
         val junction = junctionSettings.value
         val crossings = crossTrafficSettings()
@@ -690,8 +945,13 @@ class AppViewModel(private val context: Context) : ViewModel() {
                     useStockValhallaSpeeds = junction.useStockValhallaSpeeds,
                 )
                 val routes = withTimeoutOrNull(6_500) {
-                    engine.recover(fix.coordinates, destination, current.profile, app.routingPreferences,
-                        heading, alternatives = crossings.enabled || junction.enabled || incidents.isNotEmpty())
+                    val activeLegRoutes = engine.recover(
+                        fix.coordinates, remainingStops.first().coordinates, current.profile, app.routingPreferences,
+                        heading, alternatives = crossings.enabled || junction.enabled || incidents.isNotEmpty(),
+                    )
+                    if (followingLegs.isEmpty()) activeLegRoutes else {
+                        RouteBundle(TripRouteComposer.compose(listOf(activeLegRoutes.routes) + followingLegs.map { listOf(it) }))
+                    }
                 } ?: throw IOException("Routing is taking longer than expected. Retrying shortly.")
                 val open = withContext(Dispatchers.Default) {
                     routes.routes.filterNot { route ->
@@ -712,6 +972,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                             open, standard, junction, crossings, app.routingPreferences,
                             allowOnline = false, junctionHorizonMetres = 1_800.0,
                             findAlternative = checkDetour@{ baseline, hint ->
+                                if (remainingStops.size > 1) return@checkDetour null
                                 val candidate = withTimeoutOrNull(1_500) {
                                     engine.calculateAlternative(fix.coordinates, destination, baseline.profile, app.routingPreferences, hint, heading)
                                 } ?: return@checkDetour null
@@ -740,6 +1001,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                 }
                 mutableRoutes.value = RouteBundle(listOf(revised))
                 mutableRouteIndex.value = 0
+                mutableRouteStopOffset.value = mutableNextStopIndex.value
                 mutableRouteTrafficState.value = cachedTraffic?.copy(
                     matchesByRouteId = mapOf(revised.id to matchedTraffic.orEmpty()),
                 )
@@ -750,6 +1012,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                     snapshotDate = review?.bundledDate,
                 )
                 startGpsProgress(revised)
+                requestLaneEnrichment(revised)
                 recoveringRoute = false
                 recoveryRetry.reset()
                 mutableRouting.value = false
@@ -818,6 +1081,32 @@ class AppViewModel(private val context: Context) : ViewModel() {
         mutableNavigationProgress.value = arrived
     }
 
+    fun pauseTrip() {
+        val stops = mutableTripStops.value
+        if (stops.isEmpty()) return
+        val saved = PausedTrip(stops, mutableNextStopIndex.value.coerceIn(stops.indices))
+        mutablePausedTrip.value = saved
+        tripPreferences.edit().putString("paused", com.google.gson.Gson().toJson(saved)).apply()
+        pendingResumeStart = false
+        stopNavigation()
+    }
+
+    fun resumeTrip() {
+        val saved = mutablePausedTrip.value ?: return
+        val fix = location.value
+        if (fix == null) {
+            mutableRouteError.value = "Waiting for your current location before resuming the trip."
+            return
+        }
+        mutableTripStops.value = saved.stops
+        mutableNextStopIndex.value = saved.nextStopIndex.coerceIn(saved.stops.indices)
+        mutableDestination.value = saved.stops.last().coordinates
+        mutableDestinationLabel.value = saved.stops.last().label
+        mutableManualOrigin.value = null
+        pendingResumeStart = true
+        calculateRouteWithPreferences(fix.coordinates, settings.value.routingPreferences)
+    }
+
     fun startSimulation(speedMetresPerSecond: Float) {
         if (mutableRouting.value || mutableJunctionPreview.value.checkingCrossings) return
         val route = selectedRoute() ?: return
@@ -835,6 +1124,7 @@ class AppViewModel(private val context: Context) : ViewModel() {
                 val progress = simulationTracker.update(point, 5f)
                 mutableSimulatedFix.value = LocationFix(point, 5f, speed, progress.routeBearingDegrees?.toFloat())
                 mutableNavigationProgress.value = progress
+                announcePassedTripStops(progress, speak = false)
                 mutableAdaptiveLaneGuidance.value = calculateAdaptiveLaneGuidance(
                     progress,
                     speed,
@@ -930,15 +1220,15 @@ class AppViewModel(private val context: Context) : ViewModel() {
         val maneuver = progress.nextManeuver
         val laneGuidance = maneuver?.laneGuidance
         return laneGuidanceController.update(
-            maneuverKey = progress.maneuverKey,
-            distanceToManeuverMetres = progress.distanceToManeuverMetres,
+            maneuverKey = progress.laneDecisionKey ?: progress.maneuverKey,
+            distanceToManeuverMetres = progress.laneDecisionDistanceMetres ?: progress.distanceToManeuverMetres,
             followingJunctionDistanceMetres = progress.followingJunctionDistanceMetres,
             measuredSpeedMetresPerSecond = speedMetresPerSecond,
             accuracyMetres = accuracyMetres,
-            laneCount = laneGuidance?.lanes?.size ?: 0,
+            laneCount = (progress.laneGuidance ?: laneGuidance)?.lanes?.size ?: 0,
             isRoundabout = maneuver?.isRoundabout == true,
             motorwaySplit = maneuver?.type in 17..24,
-            hasUsableLaneData = laneGuidance != null && laneGuidance.confidence != LaneConfidence.LOW,
+            hasUsableLaneData = (progress.laneGuidance ?: laneGuidance)?.confidence?.let { it != LaneConfidence.LOW } == true,
             preferences = preferences,
             timeMillis = SystemClock.elapsedRealtime(),
             speedAccuracyMetresPerSecond = speedAccuracyMetresPerSecond,
@@ -952,6 +1242,8 @@ class AppViewModel(private val context: Context) : ViewModel() {
         simulationJob?.cancel()
         routingJob?.cancel()
         placeSearchJob?.cancel()
+        cancelLaneEnrichment()
+        arrivalNoticeJob?.cancel()
     }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {
