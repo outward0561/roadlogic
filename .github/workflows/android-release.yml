@@ -19,6 +19,9 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency:
+      group: android-release-build-${{ github.ref }}-${{ inputs.candidate_tag }}-${{ inputs.draft_tag }}-${{ inputs.signing_backup_key != '' }}
+      cancel-in-progress: true
     permissions:
       contents: write
       actions: read
@@ -31,13 +34,17 @@ jobs:
         run: |
           passed=$(gh run list --workflow android-debug.yml --commit "$GITHUB_SHA" --json conclusion --jq 'any(.[]; .conclusion == "success")')
           if [[ "$passed" != true ]]; then
-            echo 'Android debug and emulator checks must pass for this commit.'
+            echo 'Run the Android debug workflow manually on this commit and wait for it to pass before releasing.'
             exit 1
           fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6.4.1
+        if: inputs.draft_tag == ''
+        with:
+          cache-provider: basic
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

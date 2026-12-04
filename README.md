@@ -20,7 +20,9 @@ Install JDK 17 or newer and the Android SDK platform 36 and Build Tools 36.0.0. 
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successful build. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds the same APK and runs Android 10 regression tests and Android 16 UI and voice tests.
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` after a successful build. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+
+In GitHub, choose **Actions → Android debug → Run workflow** to build the debug APK and run the Android 10 and 16 emulator checks. For a standard signed release, run **Android debug** on the same `main` commit and wait for it to pass before starting **Android release**. Both workflows reuse Gradle dependencies and cacheable task outputs through the basic cache provider.
 
 For signed releases, use the same password-protected PKCS12 key for each update. Keep a secure backup under the repository owner’s control. The manual **Android release** workflow uses `ROADLOGIC_RELEASE_KEYSTORE_B64` and `ROADLOGIC_RELEASE_PASSWORD` and signs with the `roadlogic-release` alias. To sign locally after the tests pass, run `./gradlew assembleRelease`, set `ROADLOGIC_RELEASE_KEYSTORE` and `ROADLOGIC_RELEASE_PASSWORD_FILE` to the private files, and run `bash tools/sign-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk release`. The script checks alignment and the APK signature and produces a SHA-256 checksum for the release.
 

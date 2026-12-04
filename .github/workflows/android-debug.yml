@@ -1,13 +1,15 @@
 name: Android debug
 on:
-  push:
-  pull_request:
   workflow_dispatch:
     inputs:
       live_osm:
         description: 'Run one real OSM area query from the Android emulator'
         type: boolean
         default: false
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -25,6 +27,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          cache-provider: basic
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -59,7 +64,7 @@ jobs:
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.liveOsm=${{ inputs.live_osm || 'false' }}
       - name: Save Android 10 results
-        if: always() && hashFiles('app/build/outputs/androidTest-results/connected/**/*.xml') != ''
+        if: ${{ !cancelled() && hashFiles('app/build/outputs/androidTest-results/connected/**/*.xml') != '' }}
         run: |
           mkdir -p app/build/roadlogic-android-results
           mv app/build/outputs/androidTest-results/connected app/build/roadlogic-android-results/api29
@@ -79,7 +84,7 @@ jobs:
           emulator-boot-timeout: 240
           script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.roadlogic.app.RoadLogicUiTest
       - name: Verify APK and summarise tests
-        if: always() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
+        if: ${{ !cancelled() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != '' }}
         run: |
           test -s app/build/outputs/apk/debug/app-debug.apk
           python3 - <<'PYTEST'
@@ -118,7 +123,7 @@ jobs:
                           print(case.attrib['classname'], case.attrib['name'], (failure.text or '').splitlines()[:3])
           PYTEST
       - name: Upload test reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: roadlogic-test-reports
@@ -128,7 +133,7 @@ jobs:
             app/build/outputs/androidTest-results/
             app/build/roadlogic-android-results/
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
+        if: ${{ !cancelled() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != '' }}
         with:
           name: roadlogic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
